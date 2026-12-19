@@ -1,0 +1,781 @@
+# -*- coding: utf-8 -*-
+# =============================================================================
+#  UL-LIDAR ground clearance display - enclosure v6
+#  Two print parts: back shell + front cover
+#  FreeCAD macro (Part workbench) that builds a fully parametric model.
+#  Date: 2026-12-11
+#
+#  CHANGES
+#    v6  All identifiers, labels, parameter names and texts in English.
+#        Geometry identical to v5.
+#    v5  Mounting lugs left and right, flush with the mounting face (red button
+#        side), trapezoidal, M4 slot. Hole towards the front so the M8 plug stays
+#        clear.
+#    v4  Press pads with 48 mm clear gap. BNO085 screwed down (2 x M2.5) with a
+#        higher rim. M8 socket mirrored to the step-up side. Lower left lid boss
+#        hanging. Step-up pocket shorter, PCB 2.1 mm, longer snap hooks.
+#
+#  USAGE
+#    1. Start FreeCAD (0.21 or 1.x).
+#    2. Macro -> Macros ... -> select this file -> Execute
+#       (or open the file and press "Execute" in the macro editor).
+#    3. A new document "UL_LIDAR_Enclosure_v6" is created with
+#         Parameters  - spreadsheet with all dimensions (edit HERE)
+#         Back        - print part: back shell (floor, walls, all mounts, lugs)
+#         Front       - print part: front cover (window, buttons)
+#         Reference   - placeholder parts (Pico, display, buttons ...), check only
+#    4. File -> Save As ... -> *.FCStd
+#    5. To change dimensions: double-click "Parameters", enter plain numbers
+#       without units (mm), then recompute (Ctrl+R).
+#    6. Print files: select "Back" or "Front" -> File -> Export -> STL.
+#       Place the front cover face down in the slicer.
+#
+#  COORDINATES (pilot's view onto the display)
+#    X = length  (X = 0: left end with USB and M8; buttons on the right)
+#    Y = width   (Y = 0: bottom = mounting face, red button; green button on top)
+#    Z = depth   (Z = 0: rear face; Z = height: display face of the front cover)
+#
+#  All parts are Part primitives (box, cylinder, cone, wedge) combined with
+#  boolean operations. Every dimension is driven by an expression from the
+#  "Parameters" spreadsheet. For later PartDesign work, use Back/Front as the
+#  base feature of a body.
+# =============================================================================
+
+import re
+
+import FreeCAD as App
+import Part  # noqa: F401  (registers the Part object types)
+try:
+    import Spreadsheet  # noqa: F401  (registers the spreadsheet type)
+except ImportError:
+    pass
+
+DOC_NAME = "UL_LIDAR_Enclosure_v6"
+SHEET = "Parameters"
+MEASURE = True    # measure on the real part
+DERIVED = None    # derived value (formula), do not edit
+
+# Section: ("#", "title")   Parameter: (alias, value or "=formula", description, flag)
+PARAMETERS = [
+    ("#", "Enclosure"),
+    ("length", 99.0, "Outer length X (left USB/M8, right buttons)", False),
+    ("width", 45.0, "Outer width Y (bottom red button, top green button)", False),
+    ("height", 32.0, "Total depth back shell + front cover (Z)", False),
+    ("wall_t", 2.4, "Side wall thickness", False),
+    ("floor_t", 2.0, "Floor thickness of the back shell", False),
+    ("lid_t", 2.4, "Front cover plate thickness", False),
+    ("corner_r", 3.0, "Radius of the vertical outer edges", False),
+    ("lid_chamfer", 1.0, "Outer edge chamfer of the front cover (45 deg)", False),
+    ("lip_gap", 0.2, "Clearance between centering lip and wall", False),
+    ("lip_t", 1.2, "Centering lip on the front cover: thickness", False),
+    ("lip_h", 2.0, "Centering lip: height", False),
+
+    ("#", "Display Waveshare 2inch LCD Module (measured)"),
+    ("lcd_pcb_l", 58.5, "PCB length", MEASURE),
+    ("lcd_pcb_w", 35.5, "PCB width", MEASURE),
+    ("lcd_pcb_t", 2.0, "PCB thickness", MEASURE),
+    ("lcd_glass_l", 43.0, "Glass length", MEASURE),
+    ("lcd_glass_w", 35.0, "Glass width", MEASURE),
+    ("lcd_glass_t", 2.2, "Glass thickness (above the PCB)", MEASURE),
+    ("lcd_glass_margin", 10.0, "Glass to PCB edge on the connector side (4.5 + 5.5)", MEASURE),
+    ("lcd_offset_x", 0.0, "Shift display off centre (+ = towards buttons)", False),
+    ("lcd_gap_top", 0.2, "Clearance glass to inside of the front cover", False),
+    ("lcd_gap_side", 0.3, "Clearance PCB to guides and stops", False),
+    ("ledge_overlap", 1.2, "Support ledge: overlap under the PCB", False),
+    ("ledge_t", 1.0, "Support ledge: thickness (45 deg support below)", False),
+    ("stop_w", 2.0, "End stops at the PCB ends: width", False),
+    ("press_interf", 0.2, "Press pads in the front cover: interference on the PCB", False),
+    ("press_lx", 3.5, "Press pads: size in X", False),
+    ("press_ly", 4.0, "Press pads: size in Y", False),
+    ("press_gap", 48.0, "Press pads: clear gap left to right (locates the display)", MEASURE),
+    ("window_w", 42.4, "Display window in X", MEASURE),
+    ("window_h", 34.0, "Display window in Y", MEASURE),
+    ("window_dx", 0.0, "Window offset from glass centre in X", MEASURE),
+    ("window_dy", 0.0, "Window offset from glass centre in Y", MEASURE),
+    ("window_chamfer", 1.6, "Window chamfer (45 deg), at most lid_t - 0.5", False),
+
+    ("#", "Raspberry Pi Pico 2 H (upside down, pins facing the front)"),
+    ("pico_l", 51.0, "PCB length", False),
+    ("pico_w", 21.0, "PCB width", False),
+    ("pico_t", 1.0, "PCB thickness", False),
+    ("pico_standoff", 5.0, "Standoffs: inner floor to Pico component side", False),
+    ("pico_pin_h", 8.5, "Header + pins above the Pico back side", MEASURE),
+    ("pico_hole_x", 2.0, "Mounting hole: distance to short edge", False),
+    ("pico_hole_y", 4.8, "Mounting hole: distance to long edge", False),
+    ("pico_foot_d_low", 5.0, "Standoff: lower diameter", False),
+    ("pico_foot_d_top", 4.0, "Standoff: upper diameter (flattened on the USB side)", False),
+    ("pico_foot_step", 3.0, "Standoff: height of the slim upper part (USB socket room)", False),
+    ("pico_pilot_d", 1.7, "Pilot hole for M2 screw", False),
+    ("usb_overhang", 1.3, "USB socket overhang beyond the PCB edge", False),
+    ("usb_offset_z", 1.3, "USB socket centre below the Pico component side", False),
+    ("usb_cut_w", 12.0, "USB cut-out width (Y)", MEASURE),
+    ("usb_cut_h", 9.0, "USB cut-out height (Z)", MEASURE),
+
+    ("#", "M8 socket for the LIDAR"),
+    ("m8_hole_d", 8.2, "Hole in the wall", MEASURE),
+    ("m8_z", 15.0, "Centre height above the rear face", False),
+    ("m8_offset_y", 0.0, "Offset from the mirrored Pico centre in Y", False),
+    ("m8_inner_d", 13.0, "Space needed inside: diameter (check only)", MEASURE),
+    ("m8_inner_l", 15.0, "Space needed inside: length (check only)", MEASURE),
+
+    ("#", "Round push buttons"),
+    ("btn_hole_d", 13.2, "Hole in the front cover", MEASURE),
+    ("btn_nut_d", 18.5, "Nut clearance inside (diameter across corners)", MEASURE),
+    ("btn_pitch", 21.0, "Centre distance (red bottom, green top)", False),
+    ("btn_depth", 16.0, "Depth behind the front cover incl. solder lugs", MEASURE),
+    ("btn_cap_d", 16.0, "Cap/bezel outside: diameter (check only)", MEASURE),
+
+    ("#", "Step-up converter"),
+    ("su_l", 36.5, "PCB length", MEASURE),
+    ("su_w", 17.0, "PCB width", MEASURE),
+    ("su_pcb_t", 2.1, "PCB thickness (sets the height of the snap hooks)", MEASURE),
+    ("su_h", 10.0, "Total height with components (check only)", MEASURE),
+    ("su_x0", 19.0, "Position: left PCB edge in X (behind the M8 socket)", False),
+    ("su_rib_h", 4.0, "Support rib height (room for solder joints, longer snap tabs)", False),
+    ("su_wall_t", 1.0, "Pocket: wall thickness", False),
+    ("su_gap", 0.2, "Pocket: clearance to the PCB", False),
+    ("su_hook", 0.7, "Snap hook: overlap onto the PCB", False),
+    ("su_hook_h", 1.2, "Snap hook: height of the lead-in slope", False),
+    ("su_tab_w", 6.0, "Snap tab: width", False),
+    ("su_tab_t", 1.0, "Snap tab: thickness", False),
+
+    ("#", "IMU GY-BNO085"),
+    ("bno_l", 25.2, "PCB length", MEASURE),
+    ("bno_w", 15.1, "PCB width", MEASURE),
+    ("bno_pcb_t", 1.6, "PCB thickness", MEASURE),
+    ("bno_h", 3.0, "Height with components (check only)", MEASURE),
+    ("bno_hole_x", 2.5, "Mounting hole: distance to short edge", MEASURE),
+    ("bno_hole_y", 2.5, "Mounting hole: distance to long edge (wall side)", MEASURE),
+    ("bno_pilot_d", 2.1, "Pilot hole M2.5 screw (1.7 for M2)", False),
+    ("bno_head_d", 6.0, "Screw head/washer diameter (relief in the rim)", MEASURE),
+    ("bno_x0", 59.5, "Position: left PCB edge in X", False),
+    ("bno_y0", 6.5, "Position: lower PCB edge in Y (screws clear of the display ledge)", False),
+    ("bno_pad_h", 2.0, "Pad under the PCB (thread depth of the screws)", False),
+    ("bno_rim_h", 1.0, "Rim: height above the PCB top", False),
+    ("bno_rim_t", 1.0, "Rim: wall thickness", False),
+    ("bno_gap", 0.25, "Rim: clearance to the PCB", False),
+    ("bno_pin_strip", 3.0, "Keep the strip under the pin row free", False),
+
+    ("#", "Front cover screws (3 x M3 countersunk)"),
+    ("boss_d", 6.4, "Screw boss: diameter", False),
+    ("boss_pilot_d", 2.5, "Pilot hole M3 screw (4.0 for heat-set insert)", False),
+    ("boss_depth", 8.0, "Hole depth from the top of the back shell", False),
+    ("boss_hang_l", 6.6, "Length of the hanging bosses on the left (below the top edge)", False),
+    ("screw_clear_d", 3.4, "Clearance hole in the front cover", False),
+    ("screw_head_d", 6.3, "Countersunk head diameter", False),
+
+    ("#", "Mounting lugs left/right (M4, mounting face = red button side)"),
+    ("lug_l", 16.0, "Reach from the end wall", False),
+    ("lug_t", 4.0, "Thickness", False),
+    ("lug_tip_h", 11.0, "Height (Z) at the lug tip", False),
+    ("lug_hole_e", 9.0, "Hole centre from the end wall", False),
+    ("lug_hole_z", 24.0, "Hole centre above the rear face (front, keeps the M8 plug clear)", False),
+    ("lug_hole_d", 4.5, "Hole diameter (M4 clearance)", False),
+    ("lug_slot", 2.0, "Slot: extra length in X (0 = round hole)", False),
+
+    ("#", "Derived values (formulas, do not edit)"),
+    ("z_split", "=height - lid_t", "Top of the back shell = inside of the front cover", DERIVED),
+    ("lcd_x0", "=length / 2 + lcd_offset_x - lcd_glass_margin - lcd_glass_l / 2", "Display PCB left", DERIVED),
+    ("lcd_x1", "=lcd_x0 + lcd_pcb_l", "Display PCB right", DERIVED),
+    ("lcd_y0", "=(width - lcd_pcb_w) / 2", "Display PCB bottom", DERIVED),
+    ("lcd_y1", "=lcd_y0 + lcd_pcb_w", "Display PCB top", DERIVED),
+    ("glass_x0", "=lcd_x0 + lcd_glass_margin", "Glass left", DERIVED),
+    ("glass_y0", "=lcd_y0 + (lcd_pcb_w - lcd_glass_w) / 2", "Glass bottom", DERIVED),
+    ("z_pcb_top", "=z_split - lcd_gap_top - lcd_glass_t", "Display PCB top side", DERIVED),
+    ("z_pcb_bot", "=z_pcb_top - lcd_pcb_t", "Display PCB bottom side = ledge", DERIVED),
+    ("window_x", "=glass_x0 + lcd_glass_l / 2 + window_dx", "Window centre X", DERIVED),
+    ("window_y", "=glass_y0 + lcd_glass_w / 2 + window_dy", "Window centre Y", DERIVED),
+    ("ledge_x0", "=lcd_x0 - lcd_gap_side - stop_w", "Support ledge from X", DERIVED),
+    ("ledge_x1", "=lcd_x1 + lcd_gap_side + stop_w", "Support ledge to X", DERIVED),
+    ("ledge_w", "=lcd_y0 + ledge_overlap - wall_t", "Support ledge: width from the wall", DERIVED),
+    ("pico_x0", "=wall_t + usb_overhang + 0.2", "Pico: USB end", DERIVED),
+    ("pico_y1", "=width - wall_t - 0.2", "Pico: upper long edge", DERIVED),
+    ("pico_y0", "=pico_y1 - pico_w", "Pico: lower long edge", DERIVED),
+    ("pico_ym", "=pico_y0 + pico_w / 2", "Pico: centre Y", DERIVED),
+    ("z_pico", "=floor_t + pico_standoff", "Pico: component side (facing the rear)", DERIVED),
+    ("usb_z", "=z_pico - usb_offset_z", "USB: centre Z", DERIVED),
+    ("m8_y", "=width - pico_ym + m8_offset_y", "M8: centre Y (mirrored, step-up side)", DERIVED),
+    ("btn_x", "=length - wall_t - 0.5 - btn_nut_d / 2", "Buttons: centre X", DERIVED),
+    ("btn_y_red", "=width / 2 - btn_pitch / 2", "Red button: centre Y", DERIVED),
+    ("btn_y_green", "=width / 2 + btn_pitch / 2", "Green button: centre Y", DERIVED),
+    ("su_y0", "=wall_t + su_gap", "Step-up: lower PCB edge (enclosure wall = pocket wall)", DERIVED),
+    ("su_z", "=floor_t + su_rib_h", "Step-up: PCB underside", DERIVED),
+    ("boss_c", "=wall_t + boss_d / 2 - 0.4", "Screw boss: centre from the outer edge", DERIVED),
+    ("boss_z0", "=z_split - boss_hang_l", "Lower end of the hanging bosses", DERIVED),
+    ("lip_x0", "=boss_c + boss_d / 2 + 2", "Centering lip from X", DERIVED),
+    ("lip_x1", "=btn_x - btn_nut_d / 2 + 2", "Centering lip to X", DERIVED),
+    ("z_bno", "=floor_t + bno_pad_h", "BNO085: PCB underside", DERIVED),
+    ("lug_pitch", "=length + 2 * lug_hole_e", "Hole pitch of the lugs (slot centre) for drilling", DERIVED),
+]
+
+ALIASES = {p[0] for p in PARAMETERS if p[0] != "#"}
+_IDENT = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\b")
+
+DOC = None
+HIDDEN = []          # intermediate solids (hidden after creation)
+
+
+# ----------------------------------------------------------------------------
+#  Helpers
+# ----------------------------------------------------------------------------
+def expr(text):
+    """Formula with parameter names -> FreeCAD expression (Parameters.name)."""
+    return _IDENT.sub(lambda m: SHEET + "." + m.group(1)
+                      if m.group(1) in ALIASES else m.group(1), str(text))
+
+
+def _number(val):
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def bind(obj, prop, val):
+    """Number -> fixed value, formula -> expression bound to the spreadsheet."""
+    n = _number(val)
+    if n is None:
+        obj.setExpression(prop, expr(val))
+    else:
+        setattr(obj, prop, n)
+
+
+def new_obj(typ, name, label, visible=False):
+    obj = DOC.addObject(typ, name)
+    obj.Label = label
+    if not visible:
+        HIDDEN.append(obj)
+    return obj
+
+
+def place(obj, x, y, z, axis=None, angle=0.0):
+    rot = App.Rotation(App.Vector(*axis), angle) if axis else App.Rotation()
+    nums = [_number(v) for v in (x, y, z)]
+    obj.Placement = App.Placement(
+        App.Vector(*[n if n is not None else 0.0 for n in nums]), rot)
+    for k, v, n in zip("xyz", (x, y, z), nums):
+        if n is None:
+            obj.setExpression("Placement.Base." + k, expr(v))
+
+
+def box(name, label, x, y, z, lx, ly, lz, visible=False):
+    o = new_obj("Part::Box", name, label, visible)
+    bind(o, "Length", lx)
+    bind(o, "Width", ly)
+    bind(o, "Height", lz)
+    place(o, x, y, z)
+    return o
+
+
+def cylinder(name, label, x, y, z, r, h, axis="z", visible=False):
+    """axis 'z': base at (x, y, z) towards +Z; 'x': towards +X; 'y': towards +Y."""
+    o = new_obj("Part::Cylinder", name, label, visible)
+    bind(o, "Radius", r)
+    bind(o, "Height", h)
+    if axis == "x":
+        place(o, x, y, z, (0, 1, 0), 90)
+    elif axis == "y":
+        place(o, x, y, z, (1, 0, 0), -90)
+    else:
+        place(o, x, y, z)
+    return o
+
+
+def cone(name, label, x, y, z, r1, r2, h, visible=False):
+    o = new_obj("Part::Cone", name, label, visible)
+    bind(o, "Radius1", r1)
+    bind(o, "Radius2", r2)
+    bind(o, "Height", h)
+    place(o, x, y, z)
+    return o
+
+
+def wedge(name, label, pos, axis=None, angle=0.0, **dims):
+    """Part::Wedge: cross-section at Ymin (Xmin..Xmax, Zmin..Zmax) blends linearly
+    into the cross-section at Ymax (X2min..X2max, Z2min..Z2max)."""
+    o = new_obj("Part::Wedge", name, label)
+    for k in ("Xmin", "Xmax", "Ymin", "Ymax", "Zmin", "Zmax",
+              "X2min", "X2max", "Z2min", "Z2max"):
+        bind(o, k, dims[k])
+    place(o, pos[0], pos[1], pos[2], axis, angle)
+    return o
+
+
+def fuse(name, label, parts, visible=False):
+    o = new_obj("Part::MultiFuse", name, label, visible)
+    o.Shapes = list(parts)
+    return o
+
+
+def common(name, label, parts, visible=False):
+    o = new_obj("Part::MultiCommon", name, label, visible)
+    o.Shapes = list(parts)
+    return o
+
+
+def cut(name, label, base, tool, visible=False):
+    o = new_obj("Part::Cut", name, label, visible)
+    o.Base = base
+    o.Tool = tool
+    return o
+
+
+def rounded_box(name, label, x, y, z, lx, ly, lz, r):
+    """Box with rounded vertical edges (2 boxes + 4 cylinders)."""
+    t = [box(name + "_bx", label + " centre X", f"({x}) + ({r})", y, z,
+             f"({lx}) - 2 * ({r})", ly, lz),
+         box(name + "_by", label + " centre Y", x, f"({y}) + ({r})", z,
+             lx, f"({ly}) - 2 * ({r})", lz)]
+    for i, (fx, fy) in enumerate(((0, 0), (1, 0), (0, 1), (1, 1))):
+        cx = f"({x}) + ({r})" if fx == 0 else f"({x}) + ({lx}) - ({r})"
+        cy = f"({y}) + ({r})" if fy == 0 else f"({y}) + ({ly}) - ({r})"
+        t.append(cylinder(f"{name}_r{i}", f"{label} corner {i + 1}", cx, cy, z, r, lz))
+    return fuse(name, label, t)
+
+
+# ----------------------------------------------------------------------------
+#  Parameter spreadsheet
+# ----------------------------------------------------------------------------
+def build_sheet():
+    sh = DOC.addObject("Spreadsheet::Sheet", SHEET)
+    sh.Label = SHEET
+    sh.set("A1", "UL-LIDAR enclosure v6 - parameters (all dimensions in mm)")
+    sh.set("A2", "Enter plain numbers without units, then recompute (Ctrl+R). "
+                 "(!) = measure on the real part. Grey = formula, do not edit.")
+    sh.set("A4", "Description")
+    sh.set("B4", "Value")
+    sh.set("C4", "Alias")
+    sh.set("D4", "Note")
+    row = 5
+    styles = []
+    for p in PARAMETERS:
+        if p[0] == "#":
+            row += 1
+            sh.set(f"A{row}", p[1])
+            styles.append(("title", row))
+        else:
+            alias, value, text, flag = p
+            sh.set(f"A{row}", text)
+            sh.set(f"B{row}", value if isinstance(value, str) else repr(float(value)))
+            sh.setAlias(f"B{row}", alias)
+            sh.set(f"C{row}", alias)
+            if flag is MEASURE:
+                sh.set(f"D{row}", "(!) measure")
+                styles.append(("measure", row))
+            elif flag is DERIVED:
+                styles.append(("formula", row))
+        row += 1
+    try:   # cosmetics only; may fail in very old versions
+        sh.setColumnWidth("A", 400)
+        sh.setColumnWidth("B", 80)
+        sh.setColumnWidth("C", 130)
+        sh.setColumnWidth("D", 100)
+        sh.setStyle("A1:D1", "bold", "add")
+        sh.setStyle("A4:D4", "bold", "add")
+        for kind, r in styles:
+            if kind == "title":
+                sh.setStyle(f"A{r}:D{r}", "bold", "add")
+            elif kind == "measure":
+                sh.setBackground(f"B{r}", (1.0, 0.95, 0.70))
+            elif kind == "formula":
+                sh.setBackground(f"A{r}:D{r}", (0.88, 0.88, 0.88))
+    except Exception:
+        pass
+    return sh
+
+
+# ----------------------------------------------------------------------------
+#  Back shell
+# ----------------------------------------------------------------------------
+def build_back():
+    add = []
+    sub = []
+
+    # --- Shell: outer body minus cavity
+    outer = rounded_box("BK_Outer", "BK outer body", "0", "0", "0",
+                        "length", "width", "z_split", "corner_r")
+    cavity = box("BK_Cavity", "BK cavity", "wall_t", "wall_t", "floor_t",
+                 "length - 2 * wall_t", "width - 2 * wall_t", "z_split")
+    add.append(cut("BK_Shell", "BK shell", outer, cavity))
+
+    # --- Display support: ledges with 45 deg support, guides, end stops
+    add.append(wedge("BK_Ledge_bottom", "BK display ledge bottom",
+                     ("ledge_x0", "wall_t - 0.5", "z_pcb_bot"),
+                     Xmin="0", Xmax="ledge_x1 - ledge_x0",
+                     X2min="0", X2max="ledge_x1 - ledge_x0",
+                     Ymin="0", Ymax="ledge_w + 0.5",
+                     Zmin="-(ledge_t + ledge_w + 0.5)", Zmax="0",
+                     Z2min="-ledge_t", Z2max="0"))
+    add.append(wedge("BK_Ledge_top", "BK display ledge top",
+                     ("ledge_x0", "width - wall_t - ledge_w", "z_pcb_bot"),
+                     Xmin="0", Xmax="ledge_x1 - ledge_x0",
+                     X2min="0", X2max="ledge_x1 - ledge_x0",
+                     Ymin="0", Ymax="ledge_w + 0.5",
+                     Zmin="-ledge_t", Zmax="0",
+                     Z2min="-(ledge_t + ledge_w + 0.5)", Z2max="0"))
+    hz = "z_pcb_top - z_pcb_bot + 0.01"
+    add.append(box("BK_Guide_bottom", "BK display guide bottom",
+                   "ledge_x0", "wall_t - 0.5", "z_pcb_bot - 0.01",
+                   "ledge_x1 - ledge_x0", "lcd_y0 - lcd_gap_side - wall_t + 0.5", hz))
+    add.append(box("BK_Guide_top", "BK display guide top",
+                   "ledge_x0", "lcd_y1 + lcd_gap_side", "z_pcb_bot - 0.01",
+                   "ledge_x1 - ledge_x0", "width - wall_t + 0.5 - lcd_y1 - lcd_gap_side", hz))
+    for i, (xa, ya, ly) in enumerate((
+            ("ledge_x0", "wall_t - 0.5", "lcd_y0 + ledge_overlap - wall_t + 0.5"),
+            ("ledge_x1 - stop_w", "wall_t - 0.5", "lcd_y0 + ledge_overlap - wall_t + 0.5"),
+            ("ledge_x0", "lcd_y1 - ledge_overlap", "width - wall_t + 0.5 - lcd_y1 + ledge_overlap"),
+            ("ledge_x1 - stop_w", "lcd_y1 - ledge_overlap", "width - wall_t + 0.5 - lcd_y1 + ledge_overlap"))):
+        add.append(box(f"BK_Stop{i + 1}", f"BK display stop {i + 1}",
+                       xa, ya, "z_pcb_bot - 0.01", "stop_w", ly, hz))
+
+    # --- Screw bosses for the front cover (left ones hanging: top above the Pico,
+    #     bottom above the M8 socket)
+    bosses = (("boss_c", "width - boss_c", True),
+              ("boss_c", "boss_c", True),
+              ("length - boss_c", "width / 2", False))
+    for i, (bx, by, hanging) in enumerate(bosses):
+        if hanging:
+            add.append(cylinder(f"BK_Boss{i + 1}", f"BK screw boss {i + 1}", bx, by,
+                                "boss_z0", "boss_d / 2", "z_split - boss_z0"))
+            add.append(cone(f"BK_Boss{i + 1}_cone", f"BK screw boss {i + 1} support cone",
+                            bx, by, "boss_z0 - (boss_d / 2 - 0.3)",
+                            "0.3", "boss_d / 2", "boss_d / 2 - 0.3"))
+        else:
+            add.append(cylinder(f"BK_Boss{i + 1}", f"BK screw boss {i + 1}", bx, by,
+                                "floor_t - 0.01", "boss_d / 2", "z_split - floor_t + 0.01"))
+        sub.append(cylinder(f"BK_Boss{i + 1}_hole", f"BK boss {i + 1} pilot hole", bx, by,
+                            "z_split - boss_depth", "boss_pilot_d / 2", "boss_depth + 1"))
+
+    # --- Pico standoffs (stepped; upper part flattened on the USB side)
+    holes = (("pico_x0 + pico_hole_x", "pico_y0 + pico_hole_y", "+"),
+             ("pico_x0 + pico_hole_x", "pico_y1 - pico_hole_y", "-"),
+             ("pico_x0 + pico_l - pico_hole_x", "pico_y0 + pico_hole_y", ""),
+             ("pico_x0 + pico_l - pico_hole_x", "pico_y1 - pico_hole_y", ""))
+    for i, (px, py, usb) in enumerate(holes):
+        n = i + 1
+        add.append(cylinder(f"BK_Pico_foot{n}", f"BK Pico standoff {n} lower", px, py,
+                            "floor_t - 0.01", "pico_foot_d_low / 2",
+                            "z_pico - pico_foot_step - floor_t + 0.01"))
+        upper = cylinder(f"BK_Pico_foot{n}_top", f"BK Pico standoff {n} upper", px, py,
+                         "z_pico - pico_foot_step - 0.01", "pico_foot_d_top / 2",
+                         "pico_foot_step + 0.01")
+        if usb:
+            y0 = f"({py}) - 3" if usb == "+" else f"({py}) - 1.4"
+            limit = box(f"BK_Pico_foot{n}_flat", f"BK Pico standoff {n} flat", f"({px}) - 3", y0,
+                        "z_pico - pico_foot_step - 0.02", "6", "4.4", "pico_foot_step + 0.05")
+            upper = common(f"BK_Pico_foot{n}_D", f"BK Pico standoff {n} upper flattened",
+                           [upper, limit])
+        add.append(upper)
+        sub.append(cylinder(f"BK_Pico_hole{n}", f"BK Pico pilot hole {n}", px, py,
+                            "z_pico - 6", "pico_pilot_d / 2", "7"))
+
+    # --- Step-up pocket: rims, support ribs, 2 snap tabs with hooks
+    rh = "su_z + su_pcb_t - 0.4 - floor_t + 0.01"
+    add.append(box("BK_SU_rim_bottom", "BK step-up rim bottom",
+                   "su_x0 - su_gap", "su_y0 - su_gap - su_wall_t", "floor_t - 0.01",
+                   "su_l + 2 * su_gap", "su_wall_t", rh))
+    add.append(box("BK_SU_rim_top", "BK step-up rim top",
+                   "su_x0 - su_gap", "su_y0 + su_w + su_gap", "floor_t - 0.01",
+                   "su_l + 2 * su_gap", "su_wall_t", rh))
+    for i, rx in enumerate(("su_x0 + su_l / 4 - 0.75", "su_x0 + 3 * su_l / 4 - 0.75")):
+        add.append(box(f"BK_SU_rib{i + 1}", f"BK step-up rib {i + 1}",
+                       rx, "su_y0", "floor_t - 0.01", "1.5", "su_w", "su_rib_h + 0.01"))
+    th = "su_z + su_pcb_t + 0.05 + su_hook_h - floor_t + 0.01"
+    ty0 = "su_y0 + su_w / 2 - su_tab_w / 2"
+    zh = "su_z + su_pcb_t + 0.05"
+    add.append(box("BK_SU_tab_l", "BK step-up snap tab left",
+                   "su_x0 - su_gap - su_tab_t", ty0, "floor_t - 0.01",
+                   "su_tab_t", "su_tab_w", th))
+    add.append(box("BK_SU_tab_r", "BK step-up snap tab right",
+                   "su_x0 + su_l + su_gap", ty0, "floor_t - 0.01",
+                   "su_tab_t", "su_tab_w", th))
+    hook = dict(Ymin="0", Ymax="su_hook_h",
+                Zmin="-(su_y0 + su_w / 2 + su_tab_w / 2)",
+                Zmax="-(su_y0 + su_w / 2 - su_tab_w / 2)",
+                Z2min="-(su_y0 + su_w / 2 + su_tab_w / 2)",
+                Z2max="-(su_y0 + su_w / 2 - su_tab_w / 2)",
+                X2min="0", X2max="0")
+    add.append(wedge("BK_SU_hook_l", "BK step-up snap hook left",
+                     ("su_x0 - su_gap", "0", zh), (1, 0, 0), 90,
+                     Xmin="0", Xmax="su_gap + su_hook", **hook))
+    add.append(wedge("BK_SU_hook_r", "BK step-up snap hook right",
+                     ("su_x0 + su_l + su_gap", "0", zh), (1, 0, 0), 90,
+                     Xmin="-(su_gap + su_hook)", Xmax="0", **hook))
+
+    # --- Rim + pad for the BNO085 (pin row towards the Pico, free strip below;
+    #     2 screws on the wall side)
+    rh = "z_bno + bno_pcb_t + bno_rim_h - floor_t + 0.01"
+    rx0 = "bno_x0 - bno_gap - bno_rim_t"
+    rl = "bno_l + 2 * bno_gap + 2 * bno_rim_t"
+    add.append(box("BK_BNO_pad", "BK BNO085 pad",
+                   "bno_x0 + 0.5", "bno_y0 + 0.5", "floor_t - 0.01",
+                   "bno_l - 1", "bno_w - 0.5 - bno_pin_strip", "bno_pad_h + 0.01"))
+    add.append(box("BK_BNO_rim_bottom", "BK BNO085 rim bottom", rx0,
+                   "bno_y0 - bno_gap - bno_rim_t", "floor_t - 0.01", rl, "bno_rim_t", rh))
+    add.append(box("BK_BNO_rim_top", "BK BNO085 rim top", rx0,
+                   "bno_y0 + bno_w + bno_gap", "floor_t - 0.01", rl, "bno_rim_t", rh))
+    add.append(box("BK_BNO_rim_l", "BK BNO085 rim left", rx0,
+                   "bno_y0 - bno_gap", "floor_t - 0.01", "bno_rim_t",
+                   "bno_w + 2 * bno_gap", rh))
+    add.append(box("BK_BNO_rim_r", "BK BNO085 rim right",
+                   "bno_x0 + bno_l + bno_gap", "bno_y0 - bno_gap", "floor_t - 0.01",
+                   "bno_rim_t", "bno_w + 2 * bno_gap", rh))
+    for i, hx in enumerate(("bno_x0 + bno_hole_x", "bno_x0 + bno_l - bno_hole_x")):
+        hy = "bno_y0 + bno_hole_y"
+        sub.append(cylinder(f"BK_BNO_hole{i + 1}", f"BK BNO085 pilot hole {i + 1}", hx, hy,
+                            "0.6", "bno_pilot_d / 2", "z_bno - 0.6 + 1"))
+        sub.append(cylinder(f"BK_BNO_head{i + 1}", f"BK BNO085 head relief {i + 1}", hx, hy,
+                            "z_bno + bno_pcb_t - 0.01", "bno_head_d / 2 + 0.5", "bno_rim_h + 1"))
+
+    # --- Mounting lugs left/right, flush with the mounting face (Y = 0)
+    #     Trapezoid: full back shell depth at the wall, lug_tip_h around the hole
+    lug = dict(Ymin="0", Ymax="lug_l", Zmin="0", Zmax="z_split",
+               Z2min="lug_hole_z - lug_tip_h / 2", Z2max="lug_hole_z + lug_tip_h / 2")
+    add.append(box("BK_Lug_l_root", "BK lug left root", "-0.5", "0", "0",
+                   "wall_t + 0.5", "lug_t", "z_split"))
+    add.append(wedge("BK_Lug_l", "BK mounting lug left", ("0", "0", "0"), (0, 0, 1), 90,
+                     Xmin="0", Xmax="lug_t", X2min="0", X2max="lug_t", **lug))
+    add.append(box("BK_Lug_r_root", "BK lug right root", "length - wall_t", "0", "0",
+                   "wall_t + 0.5", "lug_t", "z_split"))
+    add.append(wedge("BK_Lug_r", "BK mounting lug right", ("length", "0", "0"), (0, 0, 1), -90,
+                     Xmin="-lug_t", Xmax="0", X2min="-lug_t", X2max="0", **lug))
+    for side, lx in (("l", "-lug_hole_e"), ("r", "length + lug_hole_e")):
+        for k, dx in (("a", "- lug_slot / 2"), ("b", "+ lug_slot / 2")):
+            sub.append(cylinder(f"BK_Lug_{side}_hole{k}", f"BK lug {side} hole {k}",
+                                f"{lx} {dx}", "-1", "lug_hole_z", "lug_hole_d / 2",
+                                "lug_t + 2", axis="y"))
+        sub.append(box(f"BK_Lug_{side}_slot", f"BK lug {side} slot",
+                       f"{lx} - lug_slot / 2", "-1", "lug_hole_z - lug_hole_d / 2",
+                       "lug_slot + 0.001", "lug_t + 2", "lug_hole_d"))
+
+    # --- Cut-outs: USB (left end, low), M8 (step-up side)
+    sub.append(box("BK_USB", "BK USB cut-out", "-1", "pico_ym - usb_cut_w / 2",
+                   "usb_z - usb_cut_h / 2", "wall_t + 1.5", "usb_cut_w", "usb_cut_h"))
+    sub.append(cylinder("BK_M8", "BK M8 hole", "-1", "m8_y", "m8_z",
+                        "m8_hole_d / 2", "wall_t + 2", axis="x"))
+
+    raw = fuse("BK_Raw", "BK raw body", add)
+    tools = fuse("BK_Cutouts", "BK all cut-outs", sub)
+    back = cut("Back", "Back shell", raw, tools, visible=True)
+    back.Refine = True
+    return back
+
+
+# ----------------------------------------------------------------------------
+#  Front cover
+# ----------------------------------------------------------------------------
+def build_front():
+    add = []
+    sub = []
+
+    # --- Plate with 45 deg chamfer on the outer edge (follows the corner radius)
+    add.append(rounded_box("FR_Plate", "FR plate", "0", "0", "z_split",
+                           "length", "width", "lid_t - lid_chamfer", "corner_r"))
+    zc = "height - lid_chamfer"
+    add.append(wedge("FR_Chamfer_X", "FR chamfer along X", ("0", "0", zc), (1, 0, 0), 90,
+                     Xmin="corner_r", Xmax="length - corner_r",
+                     X2min="corner_r", X2max="length - corner_r",
+                     Ymin="0", Ymax="lid_chamfer",
+                     Zmin="-width", Zmax="0",
+                     Z2min="-(width - lid_chamfer)", Z2max="-lid_chamfer"))
+    add.append(wedge("FR_Chamfer_Y", "FR chamfer along Y", ("0", "0", zc), (1, 0, 0), 90,
+                     Xmin="0", Xmax="length",
+                     X2min="lid_chamfer", X2max="length - lid_chamfer",
+                     Ymin="0", Ymax="lid_chamfer",
+                     Zmin="-(width - corner_r)", Zmax="-corner_r",
+                     Z2min="-(width - corner_r)", Z2max="-corner_r"))
+    for i, (cx, cy) in enumerate((("corner_r", "corner_r"),
+                                  ("length - corner_r", "corner_r"),
+                                  ("corner_r", "width - corner_r"),
+                                  ("length - corner_r", "width - corner_r"))):
+        add.append(cone(f"FR_Chamfer_corner{i + 1}", f"FR chamfer corner {i + 1}", cx, cy, zc,
+                        "corner_r", "corner_r - lid_chamfer", "lid_chamfer"))
+
+    # --- Centering lips on the long sides
+    lz = "z_split - lip_h"
+    add.append(box("FR_Lip_bottom", "FR centering lip bottom", "lip_x0",
+                   "wall_t + lip_gap", lz, "lip_x1 - lip_x0", "lip_t", "lip_h + 0.01"))
+    add.append(box("FR_Lip_top", "FR centering lip top", "lip_x0",
+                   "width - wall_t - lip_gap - lip_t", lz, "lip_x1 - lip_x0",
+                   "lip_t", "lip_h + 0.01"))
+
+    # --- Press pads on the display PCB (next to the glass)
+    pz = "z_pcb_top - press_interf"
+    ph = "z_split - z_pcb_top + press_interf + 0.01"
+    for i, (px, py) in enumerate((
+            ("lcd_x1 - 1 - 2 * press_lx - press_gap", "lcd_y0 + 0.6"),
+            ("lcd_x1 - 1 - 2 * press_lx - press_gap", "lcd_y1 - 0.6 - press_ly"),
+            ("lcd_x1 - 1 - press_lx", "lcd_y0 + 0.6"),
+            ("lcd_x1 - 1 - press_lx", "lcd_y1 - 0.6 - press_ly"))):
+        add.append(box(f"FR_Press{i + 1}", f"FR press pad {i + 1}",
+                       px, py, pz, "press_lx", "press_ly", ph))
+
+    # --- Display window with 45 deg chamfer towards the inside
+    sub.append(box("FR_Window", "FR display window", "window_x - window_w / 2",
+                   "window_y - window_h / 2", "z_split - 1",
+                   "window_w", "window_h", "lid_t - window_chamfer + 1.01"))
+    sub.append(wedge("FR_Window_chamfer", "FR window chamfer", ("0", "0", "height + 0.5"),
+                     (1, 0, 0), -90,
+                     Ymin="0", Ymax="window_chamfer + 0.5",
+                     Xmin="window_x - window_w / 2 - window_chamfer - 0.5",
+                     Xmax="window_x + window_w / 2 + window_chamfer + 0.5",
+                     Zmin="window_y - window_h / 2 - window_chamfer - 0.5",
+                     Zmax="window_y + window_h / 2 + window_chamfer + 0.5",
+                     X2min="window_x - window_w / 2", X2max="window_x + window_w / 2",
+                     Z2min="window_y - window_h / 2", Z2max="window_y + window_h / 2"))
+
+    # --- Buttons
+    for name, by in (("red", "btn_y_red"), ("green", "btn_y_green")):
+        sub.append(cylinder(f"FR_Button_{name}", f"FR button hole {name}",
+                            "btn_x", by, "z_split - 1", "btn_hole_d / 2", "lid_t + 2"))
+
+    # --- Countersunk holes M3
+    for i, (bx, by) in enumerate((("boss_c", "width - boss_c"),
+                                  ("boss_c", "boss_c"),
+                                  ("length - boss_c", "width / 2"))):
+        sub.append(cylinder(f"FR_Screw{i + 1}", f"FR screw hole {i + 1}",
+                            bx, by, "z_split - 1", "screw_clear_d / 2", "lid_t + 2"))
+        sub.append(cone(f"FR_Csink{i + 1}", f"FR countersink {i + 1}",
+                        bx, by, "height - (screw_head_d - screw_clear_d) / 2",
+                        "screw_clear_d / 2", "screw_head_d / 2 + 0.5",
+                        "(screw_head_d - screw_clear_d) / 2 + 0.5"))
+
+    raw = fuse("FR_Raw", "FR raw body", add)
+    tools = fuse("FR_Cutouts", "FR all cut-outs", sub)
+    front = cut("Front", "Front cover", raw, tools, visible=True)
+    front.Refine = True
+    return front
+
+
+# ----------------------------------------------------------------------------
+#  Reference parts (placeholders for checking only, not printed)
+# ----------------------------------------------------------------------------
+COLOURS = {}
+
+
+def build_reference_parts():
+    parts = []
+
+    def b(name, label, *a, colour=(0.5, 0.5, 0.5)):
+        o = box("REF_" + name, label, *a, visible=True)
+        COLOURS[o.Name] = colour
+        parts.append(o)
+
+    def c(name, label, *a, colour=(0.5, 0.5, 0.5), **k):
+        o = cylinder("REF_" + name, label, *a, visible=True, **k)
+        COLOURS[o.Name] = colour
+        parts.append(o)
+
+    green, gold, black, silver = (0.1, 0.5, 0.2), (0.85, 0.7, 0.2), (0.1, 0.1, 0.1), (0.75, 0.75, 0.78)
+    # Pico 2 H (upside down): component side towards the rear, headers towards the front
+    b("Pico", "Pico 2 H PCB", "pico_x0", "pico_y0", "z_pico", "pico_l", "pico_w", "pico_t",
+      colour=green)
+    b("Pico_USB", "Pico USB socket", "pico_x0 - usb_overhang", "pico_ym - 4", "z_pico - 2.7",
+      "5.5", "8", "2.7", colour=silver)
+    b("Pico_parts", "Pico components (rear side)", "pico_x0 + 8", "pico_y0 + 3", "z_pico - 1.5",
+      "pico_l - 14", "pico_w - 6", "1.5", colour=black)
+    for n, yy in (("1", "pico_y0 + 0.34"), ("2", "pico_y1 - 2.88")):
+        b("Pico_header" + n, "Pico pin header " + n, "pico_x0 + 0.1", yy, "z_pico + pico_t",
+          "50.8", "2.54", "2.5", colour=black)
+    for n, yy in (("1", "pico_y0 + 1.29"), ("2", "pico_y1 - 1.93")):
+        b("Pico_pins" + n, "Pico pins " + n, "pico_x0 + 0.5", yy, "z_pico + pico_t + 2.5",
+          "50", "0.64", "pico_pin_h - 2.5", colour=gold)
+    for n, yy in (("1", "pico_y0"), ("2", "pico_y1 - 3.2")):
+        b("Pico_solder" + n, "Solder joints + wires " + n, "pico_x0", yy,
+          "z_pico + pico_t + pico_pin_h", "pico_l", "3.2", "3", colour=(1.0, 0.55, 0.1))
+    b("USB_plug", "USB plug (cable)", "-18.6", "pico_ym - 5.25", "usb_z - 3.5",
+      "20", "10.5", "7", colour=black)
+    # M8
+    c("M8_inner", "M8 socket inside (envelope)", "wall_t", "m8_y", "m8_z", "m8_inner_d / 2",
+      "m8_inner_l", colour=silver, axis="x")
+    c("M8_thread", "M8 socket thread", "0", "m8_y", "m8_z", "4", "wall_t", colour=silver, axis="x")
+    c("M8_plug", "M8 plug LIDAR cable", "-35", "m8_y", "m8_z", "6", "35",
+      colour=black, axis="x")
+    # Step-up
+    b("SU_pcb", "Step-up PCB", "su_x0", "su_y0", "su_z", "su_l", "su_w", "su_pcb_t",
+      colour=(0.1, 0.3, 0.8))
+    b("SU_parts", "Step-up components", "su_x0 + 1", "su_y0 + 0.8", "su_z + su_pcb_t",
+      "su_l - 2", "su_w - 1.6", "su_h - su_pcb_t", colour=(0.2, 0.4, 0.9))
+    # BNO085
+    b("BNO", "IMU GY-BNO085", "bno_x0", "bno_y0", "z_bno", "bno_l", "bno_w", "bno_h",
+      colour=(0.4, 0.15, 0.6))
+    for i, hx in enumerate(("bno_x0 + bno_hole_x", "bno_x0 + bno_l - bno_hole_x")):
+        c(f"BNO_screw{i + 1}", f"IMU screw head {i + 1}", hx, "bno_y0 + bno_hole_y",
+          "z_bno + bno_pcb_t", "bno_head_d / 2", "2", colour=silver)
+    # Mounting M4 (washer DIN 125 + socket head ISO 4762 as worst case)
+    for side, lx in (("l", "-lug_hole_e"), ("r", "length + lug_hole_e")):
+        c(f"Lug_washer_{side}", f"M4 washer {side}", lx, "lug_t", "lug_hole_z", "4.5", "0.8",
+          colour=silver, axis="y")
+        c(f"Lug_head_{side}", f"M4 screw head {side}", lx, "lug_t + 0.8", "lug_hole_z", "3.5",
+          "4", colour=silver, axis="y")
+    # Display
+    b("LCD_pcb", "Display PCB", "lcd_x0", "lcd_y0", "z_pcb_bot",
+      "lcd_pcb_l", "lcd_pcb_w", "lcd_pcb_t", colour=green)
+    b("LCD_glass", "Display glass", "glass_x0", "glass_y0", "z_pcb_top",
+      "lcd_glass_l", "lcd_glass_w", "lcd_glass_t", colour=(0.05, 0.05, 0.1))
+    # Buttons
+    for name, by, colour in (("red", "btn_y_red", (0.85, 0.1, 0.1)),
+                             ("green", "btn_y_green", (0.1, 0.75, 0.2))):
+        c("Btn_" + name + "_cap", f"Button {name} cap", "btn_x", by, "height",
+          "btn_cap_d / 2", "8", colour=colour)
+        c("Btn_" + name + "_thread", f"Button {name} thread", "btn_x", by, "z_split",
+          "btn_hole_d / 2 - 0.15", "lid_t", colour=black)
+        c("Btn_" + name + "_nut", f"Button {name} nut", "btn_x", by, "z_split - 3",
+          "btn_nut_d / 2", "3", colour=black)
+        c("Btn_" + name + "_body", f"Button {name} body + solder lugs", "btn_x", by,
+          "z_split - btn_depth", "6.5", "btn_depth - 3", colour=black)
+    return parts
+
+
+# ----------------------------------------------------------------------------
+#  Main
+# ----------------------------------------------------------------------------
+def main():
+    global DOC
+    DOC = App.newDocument(DOC_NAME)
+    build_sheet()
+    back = build_back()
+    front = build_front()
+    refs = build_reference_parts()
+
+    g1 = DOC.addObject("App::DocumentObjectGroup", "Enclosure")
+    g1.Label = "Enclosure (print parts)"
+    g1.addObject(back)
+    g1.addObject(front)
+    g2 = DOC.addObject("App::DocumentObjectGroup", "Reference")
+    g2.Label = "Reference parts (do not print)"
+    for o in refs:
+        g2.addObject(o)
+
+    for o in HIDDEN:
+        o.Visibility = False
+
+    DOC.recompute()
+
+    if App.GuiUp:
+        import FreeCADGui as Gui
+        for o, colour, transp in ((back, (0.25, 0.25, 0.28), 0), (front, (0.18, 0.18, 0.2), 55)):
+            try:
+                o.ViewObject.ShapeColor = colour
+                o.ViewObject.Transparency = transp
+            except Exception:
+                pass
+        for o in refs:
+            try:
+                o.ViewObject.ShapeColor = COLOURS.get(o.Name, (0.5, 0.5, 0.5))
+                o.ViewObject.Transparency = 20
+            except Exception:
+                pass
+        try:
+            Gui.activeDocument().activeView().viewIsometric()
+            Gui.SendMsgToActiveView("ViewFit")
+        except Exception:
+            pass
+
+    App.Console.PrintMessage(
+        "UL-LIDAR enclosure v6 created. Edit dimensions in the 'Parameters' spreadsheet, "
+        "then press Ctrl+R. Export: select Back/Front -> File -> Export.\n")
+    return DOC
+
+
+main()

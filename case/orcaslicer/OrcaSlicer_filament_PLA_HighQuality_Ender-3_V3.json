@@ -1,0 +1,69 @@
+{
+    "type": "filament",
+    "name": "PLA HighQuality @Creality Ender-3 V3",
+    "inherits": "Generic PLA @Ender-3 V3-all",
+    "from": "User",
+    "version": "2.5.0.0",
+    "filament_settings_id": [
+        "PLA HighQuality @Creality Ender-3 V3"
+    ],
+    "is_custom_defined": "0",
+    "compatible_printers": [
+        "Creality Ender-3 V3 0.4 nozzle"
+    ],
+    "filament_notes": [
+        "Quality-first PLA preset for slow test prints (outer walls 40 mm/s), use with process '0.12mm HighQuality @Creality Ender-3 V3'. PLA is for fit tests only, not for the final enclosure (softens in the cockpit). Start values: calibrate temperature, flow ratio and pressure advance with OrcaSlicer's Calibration menu and store the results here."
+    ],
+
+    "nozzle_temperature": [
+        "210"
+    ],
+    "nozzle_temperature_initial_layer": [
+        "215"
+    ],
+    "textured_plate_temp": [
+        "60"
+    ],
+    "textured_plate_temp_initial_layer": [
+        "60"
+    ],
+    "hot_plate_temp": [
+        "60"
+    ],
+    "hot_plate_temp_initial_layer": [
+        "60"
+    ],
+
+    "close_fan_the_first_x_layers": [
+        "1"
+    ],
+    "fan_min_speed": [
+        "100"
+    ],
+    "fan_max_speed": [
+        "100"
+    ],
+    "overhang_fan_speed": [
+        "100"
+    ],
+    "additional_cooling_fan_speed": [
+        "0"
+    ],
+
+    "slow_down_for_layer_cooling": [
+        "1"
+    ],
+    "slow_down_layer_time": [
+        "10"
+    ],
+    "slow_down_min_speed": [
+        "10"
+    ],
+
+    "filament_max_volumetric_speed": [
+        "12"
+    ],
+    "filament_flow_ratio": [
+        "0.98"
+    ]
+}
