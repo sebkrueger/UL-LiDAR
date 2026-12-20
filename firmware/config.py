@@ -2,9 +2,11 @@
 
 Pin assignment: docs/hardware-decisions.md, section 3 (pin assignment v2.3).
 Performance limits: firmware/README.md, "Performance acceptance criteria".
+Application settings (views, filter, calibration): firmware/README.md, step 2.
 """
 
-FIRMWARE_VERSION = "0.2.0"
+# 0.x until the first operational use in the aircraft, then 1.0
+FIRMWARE_VERSION = "0.3.0"
 
 # --- Clocks -----------------------------------------------------------------
 CPU_FREQ = 150_000_000
@@ -62,6 +64,7 @@ LCD_MADCTL = 0xB0
 LCD_BGR = False               # True if red and blue are swapped
 LCD_INVERT = True             # False if all colours look like a negative
 BL_PWM_FREQ = 25_000          # Hz, above the audio band (no whine in the intercom)
+BACKLIGHT_PERCENT = 100       # application; full brightness for sunlight
 
 # Allowed SPI clock bands from E4 (Hz): no harmonic n * f in 118-137 MHz
 SPI_ALLOWED_BANDS = (
@@ -91,6 +94,9 @@ ULIDAR_WARN_LOW = 8.0         # V, application: yellow note
 ULIDAR_ALARM_HIGH = 10.5      # V, application: red alarm
 VSYS_MIN = 4.4
 VSYS_MAX = 5.2
+VSYS_WARN_LOW = 4.5           # V, application: yellow note
+VOLTAGE_PERIOD_MS = 200       # application: read both ADCs this often
+VOLTAGE_SAMPLES = 16
 
 # --- Performance acceptance criteria P1-P6 (firmware/README.md) -------------
 PERF_FRAMES_MIN = 95          # P1/P2: valid frames in every 1 s window
@@ -108,3 +114,82 @@ HWTEST_BUTTON_TIMEOUT_MS = 10_000
 HWTEST_CONFIRM_TIMEOUT_MS = 60_000
 HWTEST_COLOUR_MS = 2_000
 HWTEST_IMU_START_MS = 3_000   # boot of the BNO085 plus Set Feature
+
+# ============================================================================
+# Application (main.py)
+# ============================================================================
+
+# --- Aircraft and installation: measure these, see the installation guide ---
+# Pitch of the aircraft's longitudinal reference line on level ground, nose up
+# positive. Only used by the artificial horizon.
+AIRCRAFT_GROUND_PITCH_DEG = 0.0
+# Fine adjustment of the horizon after the first test flight, like the knob of
+# a mechanical attitude indicator (positive: aircraft symbol higher).
+HORIZON_TRIM_DEG = 0.0
+# Longitudinal distance from the main gear axle to the LIDAR, positive if the
+# LIDAR sits ahead of the axle. Corrects the gear height for pitch (flare).
+LIDAR_LEVER_ARM_CM = 0
+# Axis of the IMU (sensor frame) that points roughly to the aircraft's nose.
+# The BNO085 lies parallel to the display, so its z axis runs along the
+# fuselage. Check in the horizon view after calibration: lower the nose
+# (tilt the top edge of the unit away from you) -> the horizon must move UP,
+# and bank right (turn the unit clockwise) -> the horizon must turn
+# counter-clockwise. If both are inverted, flip the sign.
+IMU_FORWARD_AXIS = (0.0, 0.0, -1.0)
+
+# --- Views ------------------------------------------------------------------
+# Order of the views when cycling with the green button:
+# 0 = height dark, 1 = height light, 2 = horizon, 3 = diagnostics
+VIEW_START = 0
+# Options for the flight test (flight-test questions in the README):
+DEBUG_AUTO_RETURN_S = 0       # > 0: diagnostics return to the height view after N s
+HORIZON_AUTO_RETURN = False   # True: horizon returns to the height view below 10 m
+HORIZON_SHOW_HEIGHT = False   # True: small height readout in the horizon view
+
+# --- Height processing --------------------------------------------------------
+MEDIAN_N = 5                  # median over the last N valid LIDAR readings (50 ms)
+STEP_CM = 5                   # display resolution (sensor accuracy +/- 5 cm)
+HYST_CM = 2                   # change the shown step only 2 cm past the step boundary
+INFLIGHT_ENTER_CM = 1000      # gear height from which "in flight" is shown
+INFLIGHT_LEAVE_CM = 990       # back to the number below this height
+TILT_MAX_DEG = 30             # beyond this the tilt correction is not trusted
+
+# --- Plausibility -------------------------------------------------------------
+STALE_MS = 150                # no valid reading for longer -> number hidden
+LIDAR_FAIL_MS = 1000          # no LIDAR frame at all for longer -> red alarm
+IMU_FAIL_MS = 1000            # no IMU report for longer -> red alarm
+BOX_HOLD_MS = 500             # a warning stays at least this long (no flicker)
+LIDAR_RATE_MIN_HZ = 50        # fewer frames per second -> "measurement disturbed"
+LIDAR_ERROR_SHARE_MAX = 0.05  # more checksum errors per second -> disturbed
+
+# --- Horizon ----------------------------------------------------------------
+HORIZON_TAU_S = 0.15          # low-pass time constant (damping) of pitch and roll
+HORIZON_PX_PER_DEG = 4        # pitch scale
+HORIZON_MIN_INTERVAL_MS = 50  # redraw at most every 50 ms (20 per second)
+
+# --- Calibration --------------------------------------------------------------
+CAL_FILE = "calib.json"
+CAL_HOLD_MS = 2000            # hold red this long to start
+CAL_SETTLE_MS = 600           # pause after releasing the button
+CAL_MEASURE_MS = 3000         # averaging and rest check
+CAL_DIST_MIN_CM = 10          # plausible sensor height above ground
+CAL_DIST_MAX_CM = 200
+CAL_DIST_SPREAD_CM = 4        # max - min of the readings while measuring
+CAL_VALID_SHARE_MIN = 0.8     # share of valid LIDAR / IMU readings
+CAL_RESULT_MS = 8000          # show the result this long
+REST_WINDOW_MS = 1000         # rest detection window
+REST_ANGLE_MAX_DEG = 0.3      # attitude change within the window
+REST_ACC_PP_MG = 40           # acceleration peak to peak (engine vibration)
+IMU_ACC_CHECK_DEG = 5         # rotation vector and accelerometer must agree
+BOOT_CHECK_WINDOW_MS = 15000  # start-up check of the stored values only this long
+BOOT_DEV_HEIGHT_CM = 10       # warn if the sensor height differs more
+BOOT_DEV_ANGLE_DEG = 2        # warn if the attitude differs more
+DEVIATION_TIMEOUT_MS = 60000  # the deviation note disappears after this
+
+# --- Start-up and robustness ----------------------------------------------------
+SPLASH_MS = 1500              # start screen at least this long
+SPLASH_MAX_MS = 4000          # ... and at most this long while the sensors start
+WATCHDOG_ENABLED = True
+WATCHDOG_TIMEOUT_MS = 2000
+CONSOLE_STATS = True          # print P1-P6 once per second on the USB console
+ERROR_FILE = "lasterr.txt"    # last software error (written only after a crash)

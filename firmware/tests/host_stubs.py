@@ -2,12 +2,14 @@
 
 Import this module before any firmware module. It provides:
 - a virtual clock (time.ticks_*, sleep_ms) that only advances when the code
-  sleeps, transfers data over SPI or reads the clock; runs are deterministic
-- fake machine.Pin/UART/ADC/PWM/SPI and framebuf.FrameBuffer
+  sleeps, transfers data over SPI or I2C or reads the clock; runs are deterministic
+- fake machine.Pin/UART/I2C/ADC/PWM/SPI/WDT and framebuf.FrameBuffer
 - gc.mem_free() and sys.print_exception()
 
 The fake FrameBuffer rejects float coordinates, as MicroPython does.
 Timing results from these stubs are meaningless; they only exercise the logic.
+tests/render_fb.py replaces the FrameBuffer with one that really draws, for
+screenshots.
 """
 
 import gc
@@ -70,7 +72,9 @@ def _check_ints(name, args):
 
 # --- framebuf ------------------------------------------------------------------
 framebuf = types.ModuleType("framebuf")
+framebuf.MONO_VLSB = 0
 framebuf.RGB565 = 1
+framebuf.GS4_HMSB = 2
 framebuf.MONO_HLSB = 3
 
 
@@ -113,11 +117,19 @@ class FrameBuffer:
     def rect(self, x, y, w, h, c, f=False):
         self._op("rect", x, y, w, h, c)
 
+    def ellipse(self, x, y, xr, yr, c, f=False, m=15):
+        self._op("ellipse", x, y, xr, yr, c, m)
+
     def poly(self, x, y, coords, c, f=False):
         self._op("poly", x, y, c, *coords)
         for v in coords:
             if not -32768 <= v <= 32767:
                 raise OverflowError("poly coordinate out of int16 range")
+
+    def blit(self, fbuf, x, y, key=-1, palette=None):
+        self._op("blit", x, y, key)
+        if not isinstance(fbuf, FrameBuffer):
+            raise TypeError("blit needs a FrameBuffer")
 
     def text(self, s, x, y, c=1):
         self._op("text", x, y, c)
@@ -153,6 +165,10 @@ class Hardware:
     button_value = staticmethod(lambda pin_no: 1)      # 1 = released
     adc_u16 = staticmethod(lambda pin_no: 0)
     uart_source = {}                                   # uart id -> callable(now_us) -> bytes
+    pin_input = staticmethod(lambda pin_no: None)      # level of an input, None = last written
+    pin_output = staticmethod(lambda pin_no, v: None)  # called when the firmware sets a pin
+    i2c_devices = {}                                   # address -> object with i2c_read/i2c_write
+    wdt_feeds = 0
 
 
 machine.Hardware = Hardware
@@ -174,6 +190,7 @@ class Pin:
     def value(self, v=None):
         if v is not None:
             self._v = v
+            Hardware.pin_output(self.n, v)
             return None
         if self.n in (14, 15):
             v = Hardware.button_value(self.n)
@@ -181,7 +198,8 @@ class Pin:
                 self._irq(self)
             self._last = v
             return v
-        return self._v
+        v = Hardware.pin_input(self.n)
+        return self._v if v is None else v
 
     def __call__(self, v=None):
         return self.value(v)
@@ -223,6 +241,35 @@ class UART:
         return n
 
 
+class I2C:
+    """I2C controller; devices come from Hardware.i2c_devices, missing ones NACK."""
+
+    def __init__(self, i2c_id, scl=None, sda=None, freq=400_000, **kw):
+        self.id = i2c_id
+        self.freq = freq
+
+    def _device(self, addr, nbytes):
+        advance_us((nbytes + 1) * 9 * 1e6 / self.freq)
+        dev = Hardware.i2c_devices.get(addr)
+        if dev is None:
+            raise OSError(5)          # EIO: no ACK, as on the RP2
+        return dev
+
+    def readfrom_into(self, addr, buf):
+        data = self._device(addr, len(buf)).i2c_read(len(buf))
+        buf[:] = data
+
+    def readfrom(self, addr, n):
+        return bytes(self._device(addr, n).i2c_read(n))
+
+    def writeto(self, addr, buf, stop=True):
+        self._device(addr, len(buf)).i2c_write(bytes(buf))
+        return len(buf)
+
+    def scan(self):
+        return sorted(Hardware.i2c_devices)
+
+
 class ADC:
     def __init__(self, pin):
         self.n = pin.n if isinstance(pin, Pin) else pin
@@ -257,11 +304,33 @@ class SPI:
             self.id, self.baudrate)
 
 
+class WDT:
+    def __init__(self, id=0, timeout=5000):
+        self.timeout = timeout
+
+    def feed(self):
+        Hardware.wdt_feeds += 1
+
+
+class ResetRequest(Exception):
+    """Raised by the fake machine.reset(), so a simulation can see the restart."""
+
+
+def _reset():
+    raise ResetRequest()
+
+
 machine.Pin = Pin
 machine.UART = UART
+machine.I2C = I2C
 machine.ADC = ADC
 machine.PWM = PWM
 machine.SPI = SPI
-machine.freq = lambda f=None: 150_000_000
+machine.WDT = WDT
+machine.ResetRequest = ResetRequest
+machine.reset = _reset
+machine.PWRON_RESET = 1
+machine.WDT_RESET = 3
+machine.freq = lambda *f: 150_000_000
 machine.reset_cause = lambda: 1
 sys.modules["machine"] = machine
