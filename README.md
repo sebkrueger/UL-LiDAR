@@ -217,4 +217,4 @@ The notes refer to Germany (ultralight aircraft under DULV/DAeC).
 
 ## License
 
-TODO: choose a license.
+MIT
