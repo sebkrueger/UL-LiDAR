@@ -104,7 +104,7 @@ The device shows German texts; this section quotes them. Details: [firmware READ
 
 There is no automatic switching; the pilot chooses the view.
 
-1. **Gear height, dark:** large digits, always in metres with two decimals: `0,00 m` … `9,95 m` in 5 cm steps (sensor accuracy ± 5 cm). Short outliers are rejected (median of 5 readings) and a hysteresis keeps the last digit from jumping; climb and descent are shown without delay.
+1. **Gear height, dark:** large digits, always in metres with two decimals: `0,00 m` … `9,95 m` in 2 cm steps (sensor accuracy ± 5 cm). Short outliers are rejected (median of 5 readings) and a hysteresis keeps the last digit from jumping; climb and descent are shown without delay.
 2. **Gear height, light:** the same, black on white (both variants for the flight test).
 3. **Artificial horizon:** for checking the IMU and rough orientation only, not a flight instrument.
 4. **Diagnostics:** raw values: distance, signal strength, rates, temperature, voltages, calibration, uptime.
@@ -123,7 +123,7 @@ The number is only shown when it is fresh and valid. A warning stays at least 0.
 
 ### Start-up
 
-1. Connect the power bank. Start screen with version and self-test (1.5–4 s).
+1. Connect the power bank. Start screen with version and self-test (3–4 s).
 2. No calibration stored: red screen "Kalibrierung erforderlich" with the conditions.
 3. Calibration stored: the height view appears at once. Only if the aircraft stands still on the ground during the first 15 s does the unit compare the measured values with the stored ones. If the sensor height differs by more than 10 cm or the attitude by more than 2°, a yellow note "Werte weichen ab" appears (red held = recalibrate, green = continue). It disappears by itself as soon as the aircraft moves.
 4. Restart in flight (power interruption): no questions, the unit works with the stored values at once.
@@ -162,17 +162,6 @@ Step by step, with figures explaining each measurement error: **[installation gu
 
 ## Project status and TODO
 
-- [x] Select components
-- [x] Power budget and wiring concept (9 V step-up for the LIDAR)
-- [x] Enclosure design v6 (FreeCAD, parametric)
-- [x] Pin assignment v2.3 and solder plan (BNO085 switched to I²C on 19 Dec 2026)
-- [x] Firmware language decided: MicroPython with performance acceptance criteria (E12)
-- [x] Print the front cover first and test-fit window, buttons and display
-- [x] Print the back shell, build and wire the display unit ([solder plan](docs/solder-plan.md))
-- [ ] Update the schematic to pin assignment v2.2
-- [x] **Software step 1: hardware test script** (MicroPython): display, buttons, supply voltages, IMU over I²C, LIDAR – passed on the hardware (19 Dec 2026), see [`firmware/README.md`](firmware/README.md)
-- [ ] **Software step 2: application 0.3.1** (sensor reading, height calculation with installation corrections, views, calibration): written and checked on the PC (simulated flights with screenshots), run on the hardware pending
-- [x] **Hardware installation guide (German)**: [`docs/installation-guide-de.md`](docs/installation-guide-de.md), steps 1–10 with 13 figures and a checklist (20 Dec 2026)
 - [ ] Ground test at the aircraft (taxiing, engine run, radio interference)
 - [ ] Agree the installation with the inspector / type supervisor
 - [ ] Flight test with pilot feedback

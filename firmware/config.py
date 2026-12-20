@@ -6,7 +6,7 @@ Application settings (views, filter, calibration): firmware/README.md, step 2.
 """
 
 # 0.x until the first operational use in the aircraft, then 1.0
-FIRMWARE_VERSION = "0.3.0"
+FIRMWARE_VERSION = "0.3.2"
 
 # --- Clocks -----------------------------------------------------------------
 CPU_FREQ = 150_000_000
@@ -92,7 +92,7 @@ ULIDAR_TEST_MIN = 8.8         # V, hardware test (step-up set to 9.0 V)
 ULIDAR_TEST_MAX = 9.2
 ULIDAR_WARN_LOW = 8.0         # V, application: yellow note
 ULIDAR_ALARM_HIGH = 10.5      # V, application: red alarm
-VSYS_MIN = 4.4
+VSYS_MIN = 4.25               # Powerbank deliver 4.48 V in normal usage
 VSYS_MAX = 5.2
 VSYS_WARN_LOW = 4.5           # V, application: yellow note
 VOLTAGE_PERIOD_MS = 200       # application: read both ADCs this often
@@ -120,15 +120,33 @@ HWTEST_IMU_START_MS = 3_000   # boot of the BNO085 plus Set Feature
 # ============================================================================
 
 # --- Aircraft and installation: measure these, see the installation guide ---
+# (docs/installation-guide-de.md). All distances in cm, measured with the
+# aircraft standing on level ground in its normal ground attitude.
+#
 # Pitch of the aircraft's longitudinal reference line on level ground, nose up
 # positive. Only used by the artificial horizon.
 AIRCRAFT_GROUND_PITCH_DEG = 0.0
 # Fine adjustment of the horizon after the first test flight, like the knob of
 # a mechanical attitude indicator (positive: aircraft symbol higher).
 HORIZON_TRIM_DEG = 0.0
-# Longitudinal distance from the main gear axle to the LIDAR, positive if the
-# LIDAR sits ahead of the axle. Corrects the gear height for pitch (flare).
+# Pitch (flare): horizontal distance from the main gear axle to the LIDAR along
+# the fuselage, positive if the LIDAR sits AHEAD of the axle, negative if
+# behind. 0 = LIDAR exactly at the axle (best: nothing to correct).
+# Uses the pitch sign of IMU_FORWARD_AXIS: check the horizon directions first.
 LIDAR_LEVER_ARM_CM = 0
+# Roll (wing low): half the track of the main gear, i.e. the horizontal
+# distance across the fuselage from the LIDAR to the contact point of one main
+# wheel. In a bank the lower wheel is closer to the ground than the point below
+# the LIDAR; with this value the gear height refers to the lower wheel. If the
+# LIDAR is off the centre line, enter the larger of the two distances (safe
+# side). 0 = no correction (height of the point below the LIDAR).
+GEAR_HALF_TRACK_CM = 0
+# Unloaded gear: how much lower the main wheels hang in flight than when the
+# aircraft stands on them (tyres and gear legs compressed): distance from a
+# fixed point on the fuselage to the bottom of the tyre with the wheels hanging
+# free minus the same distance standing. Subtracted from the gear height, so
+# the display reaches 0 when the free-hanging wheel touches. 0 = no correction.
+GEAR_DROP_CM = 0
 # Axis of the IMU (sensor frame) that points roughly to the aircraft's nose.
 # The BNO085 lies parallel to the display, so its z axis runs along the
 # fuselage. Check in the horizon view after calibration: lower the nose
@@ -187,8 +205,8 @@ BOOT_DEV_ANGLE_DEG = 2        # warn if the attitude differs more
 DEVIATION_TIMEOUT_MS = 60000  # the deviation note disappears after this
 
 # --- Start-up and robustness ----------------------------------------------------
-SPLASH_MS = 1500              # start screen at least this long
-SPLASH_MAX_MS = 4000          # ... and at most this long while the sensors start
+SPLASH_MS = 3000              # start screen at least this long
+SPLASH_MAX_MS = 5000          # ... and at most this long while the sensors start
 WATCHDOG_ENABLED = True
 WATCHDOG_TIMEOUT_MS = 2000
 CONSOLE_STATS = True          # print P1-P6 once per second on the USB console

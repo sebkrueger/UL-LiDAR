@@ -11,12 +11,13 @@ import host_stubs  # noqa: F401
 
 import calib
 import config
+import machine
 import measure
 import status
 import tf02pro
 from fake_bno085 import quat_from_euler
 from measure import Attitude, Median, Quantizer
-from sim_main import sensor_euler
+from sim_main import mul, rot_x, rot_y, sensor_euler
 
 
 # --- median and quantizer ------------------------------------------------------------
@@ -217,9 +218,13 @@ def test_attitude_signs():
     a = calibrated_attitude()
     a.update(att_for(20, 0), None)
     assert abs(a.roll - 20) < 0.1 and abs(a.pitch) < 0.1          # right wing down
+    assert abs(a.sin_droll - math.sin(math.radians(20))) < 1e-3
+    a.update(att_for(-20, 0), None)
+    assert abs(a.sin_droll + math.sin(math.radians(20))) < 1e-3   # left wing down
     a.update(att_for(0, 10), None)
     assert abs(a.pitch - 10) < 0.1 and abs(a.roll) < 0.1           # nose up
     assert abs(a.sin_dpitch - math.sin(math.radians(10))) < 1e-3
+    assert abs(a.sin_droll) < 1e-3
     a.update(att_for(20, 10), None)
     assert abs(a.cos_tilt - math.cos(math.radians(20)) * math.cos(math.radians(10))) < 1e-3
 
@@ -254,3 +259,103 @@ def test_gear_height_correction():
     d = (gear + d0) / (math.cos(math.radians(10)) * math.cos(math.radians(8)))
     h = (d - d0) * a.cos_tilt
     assert abs(h - gear) < 1.5          # rest: d0 * (1 - cos(tilt)), about 1 cm
+
+
+# --- gear height with installation offsets (lever arm, half track, unloaded gear) ------
+D0 = 42.0                                # LIDAR above ground, aircraft standing
+
+
+def rigid_aircraft(h_true, roll, pitch, lever, half_track, drop):
+    """True LIDAR reading for a rigid aircraft whose LOWEST main wheel is h_true
+    above flat ground. Independent of the firmware formula.
+
+    Body frame as in sim_main: x forward, y left, z up, origin at the LIDAR lens,
+    beam along -z. Main wheel contact points in flight (gear unloaded):
+    x = -lever (axle behind a LIDAR that sits ahead), y = +/- half_track,
+    z = -(D0 + drop).
+    """
+    r = mul(rot_y(-math.radians(pitch)), rot_x(math.radians(roll)))
+    lowest = None
+    for side in (1, -1):
+        w = (-lever, side * half_track, -(D0 + drop))
+        z = r[2][0] * w[0] + r[2][1] * w[1] + r[2][2] * w[2]
+        lowest = z if lowest is None else min(lowest, z)
+    lens_height = h_true - lowest
+    return lens_height / r[2][2]         # slant range along the tilted beam
+
+
+def lidar_height(lid, a, d_cm):
+    """Feed one frame through measure.Lidar (the real per-frame path)."""
+    lid.cos_tilt = a.cos_tilt
+    lid.offset_cm = a.gear_offset_cm
+    lid.median.reset()
+    f = bytearray([0x59, 0x59, 0, 0, 0xE8, 0x03, 0xF8, 0x08, 0])
+    lid.dist_cm = 0
+    f[2] = d_cm & 0xFF
+    f[3] = d_cm >> 8
+    lid._decode(f)
+    return lid.height(lid.last_valid_ms)
+
+
+def make_lidar(monkeypatch, lever, half_track, drop):
+    monkeypatch.setattr(config, "LIDAR_LEVER_ARM_CM", lever)
+    monkeypatch.setattr(config, "GEAR_HALF_TRACK_CM", half_track)
+    monkeypatch.setattr(config, "GEAR_DROP_CM", drop)
+    lid = measure.Lidar(machine.UART(0), config)
+    lid.d0 = D0
+    return lid
+
+
+ATTITUDES = [(0, 0), (0, 8), (0, -3), (5, 0), (-5, 0), (5, 8), (-4, 10), (12, 6)]
+HEIGHTS = [0.0, 50.0, 150.0, 300.0]
+
+
+def test_gear_height_rigid_aircraft(monkeypatch):
+    """Firmware height = lowest main wheel, for lever arm ahead/behind, track, drop."""
+    for lever, half_track, drop in ((50, 80, 4), (-30, 80, 0), (0, 0, 6), (120, 0, 0)):
+        lid = make_lidar(monkeypatch, lever, half_track, drop)
+        a = calibrated_attitude()
+        for roll, pitch in ATTITUDES:
+            a.update(att_for(roll, pitch), None)
+            for h_true in HEIGHTS:
+                d = rigid_aircraft(h_true, roll, pitch, lever, half_track, drop)
+                h = lidar_height(lid, a, round(d))
+                # 0.5 cm from the integer reading, plus float rounding
+                assert abs(h - h_true) < 0.8, (lever, half_track, drop, roll, pitch, h_true, h)
+
+
+def test_offsets_zero_is_plain_tilt_correction(monkeypatch):
+    lid = make_lidar(monkeypatch, 0, 0, 0)
+    a = calibrated_attitude()
+    a.update(att_for(6, 9), None)
+    assert a.gear_offset_cm == 0.0
+    assert abs(lidar_height(lid, a, 200) - (200 - D0) * a.cos_tilt) < 1e-9
+
+
+def test_uncorrected_error_matches_installation_guide(monkeypatch):
+    """Error tables of the installation guide: what happens if the values are left at 0."""
+    lid = make_lidar(monkeypatch, 0, 0, 0)
+    a = calibrated_attitude()
+    # LIDAR 50 cm ahead of the axle, 8 deg flare: display about 7 cm too high
+    a.update(att_for(0, 8), None)
+    d = rigid_aircraft(100.0, 0, 8, 50, 0, 0)
+    assert 6.0 < lidar_height(lid, a, round(d)) - 100.0 < 8.0
+    # 80 cm half track, 5 deg bank: display about 7 cm too high (lower wheel)
+    a.update(att_for(5, 0), None)
+    d = rigid_aircraft(100.0, 5, 0, 0, 80, 0)
+    assert 6.0 < lidar_height(lid, a, round(d)) - 100.0 < 8.0
+    # wheels hang 5 cm lower in flight: display 5 cm too high at touchdown
+    a.update(att_for(0, 0), None)
+    d = rigid_aircraft(0.0, 0, 0, 0, 0, 5)
+    assert abs(lidar_height(lid, a, round(d)) - 5.0) < 0.6
+
+
+def test_lever_arm_sign_error_doubles(monkeypatch):
+    """A wrong IMU_FORWARD_AXIS sign turns the lever correction the wrong way."""
+    lid = make_lidar(monkeypatch, 50, 0, 0)
+    monkeypatch.setattr(config, "IMU_FORWARD_AXIS", (0.0, 0.0, 1.0))
+    a = calibrated_attitude()
+    a.update(att_for(0, 8), None)
+    d = rigid_aircraft(100.0, 0, 8, 50, 0, 0)
+    err = lidar_height(lid, a, round(d)) - 100.0
+    assert 12.0 < err < 16.0            # 2 * 50 * sin(8 deg) = 13.9 cm too high

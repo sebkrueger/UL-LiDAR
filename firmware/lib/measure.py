@@ -8,15 +8,27 @@ Attitude
 
     LIDAR tilt:     cos(tilt) = up . up0
     pitch change:   sin(d_pitch) = up . f0   (f0: nose direction at calibration)
+    roll change:    sin(d_roll) = -(up . y0) (y0: right wing at calibration,
+                                              right wing down positive)
     horizon:        pitch and roll of the longitudinal axis against the true
                     horizontal, using AIRCRAFT_GROUND_PITCH_DEG
 
     No axis mapping is needed for the height; for the horizon only the rough
     nose direction IMU_FORWARD_AXIS.
 
-Gear height (cm), per valid LIDAR reading d:
-    h = (d - d0) * cos(tilt) - L * sin(d_pitch)
-    d0: calibrated sensor height, L: LIDAR_LEVER_ARM_CM
+Gear height (cm), per valid LIDAR reading d: height of the lowest main wheel
+    h = (d - d0 - D) * cos(tilt) - L * sin(d_pitch) - T * |sin(d_roll)|
+
+    d0  calibrated sensor height (aircraft standing, gear compressed)
+    D   GEAR_DROP_CM: the wheels hang this much lower in flight (gear unloaded)
+    L   LIDAR_LEVER_ARM_CM: LIDAR ahead of the main gear axle (+) or behind (-)
+    T   GEAR_HALF_TRACK_CM: lateral distance from the LIDAR to a main wheel
+
+    All four are measured on level ground in the ground attitude. The vertical
+    position of any point fixed to the aircraft is its offset from the LIDAR
+    projected on "up", so the formula is exact for a rigid aircraft over flat
+    ground (the wheel radius adds less than 0.3 cm at 10 deg pitch). With
+    D = L = T = 0 it is the plain tilt correction (d - d0) * cos(tilt).
 
 Filter
     median of the last MEDIAN_N valid readings (rejects single outliers,
@@ -87,6 +99,8 @@ class Attitude:
         self.calibrated = False
         self.cos_tilt = 1.0
         self.sin_dpitch = 0.0
+        self.sin_droll = 0.0
+        self.gear_offset_cm = 0.0  # L * sin(d_pitch) + T * |sin(d_roll)|
         self.tilt_deg = 0.0
         self.pitch = 0.0          # horizon, damped, degrees
         self.roll = 0.0
@@ -126,6 +140,8 @@ class Attitude:
         self._up0 = None
         self.cos_tilt = 1.0
         self.sin_dpitch = 0.0
+        self.sin_droll = 0.0
+        self.gear_offset_cm = 0.0
         self.tilt_deg = 0.0
 
     def update(self, quat, now_ms):
@@ -139,6 +155,7 @@ class Attitude:
     def _update_derived(self, reset, now_ms=None):
         if not self.calibrated:
             return
+        cfg = self.cfg
         u = self.up
         c = dot(u, self._up0)
         if c > 1:
@@ -146,12 +163,15 @@ class Attitude:
         self.cos_tilt = c
         self.tilt_deg = math.acos(c) / _DEG if c > -1 else 180.0
         self.sin_dpitch = dot(u, self._f0)
+        self.sin_droll = -dot(u, self._y0)
+        self.gear_offset_cm = (cfg.LIDAR_LEVER_ARM_CM * self.sin_dpitch
+                               + cfg.GEAR_HALF_TRACK_CM * abs(self.sin_droll))
         sp = dot(u, self._xb)
         if sp > 1:
             sp = 1.0
         elif sp < -1:
             sp = -1.0
-        pitch = math.asin(sp) / _DEG + self.cfg.HORIZON_TRIM_DEG
+        pitch = math.asin(sp) / _DEG + cfg.HORIZON_TRIM_DEG
         roll = math.atan2(-dot(u, self._y0), -dot(u, self._zb)) / _DEG
         if reset or now_ms is None or self._last_ms is None:
             self.pitch = pitch
@@ -159,7 +179,7 @@ class Attitude:
         else:
             dt = time.ticks_diff(now_ms, self._last_ms) / 1000
             if dt > 0:
-                a = dt / (self.cfg.HORIZON_TAU_S + dt)
+                a = dt / (cfg.HORIZON_TAU_S + dt)
                 self.pitch += a * (pitch - self.pitch)
                 self.roll = wrap180(self.roll + a * wrap180(roll - self.roll))
         if now_ms is not None:
@@ -249,8 +269,9 @@ class Lidar(TF02Pro):
         self.cfg = cfg
         self.median = Median(cfg.MEDIAN_N)
         self.d0 = 0.0              # calibrated sensor height, cm
+        self.drop = cfg.GEAR_DROP_CM
         self.cos_tilt = 1.0        # set by the application from the attitude
-        self.lever = 0.0           # LIDAR_LEVER_ARM_CM * sin(d_pitch)
+        self.offset_cm = 0.0       # Attitude.gear_offset_cm, set by the application
         self.last_status = None
         self.last_valid_ms = None
         self.last_noecho_ms = None
@@ -267,7 +288,8 @@ class Lidar(TF02Pro):
             if last is None or time.ticks_diff(now, last) > self.cfg.STALE_MS:
                 self.median.reset()      # do not mix in old readings after a gap
             self.last_valid_ms = now
-            self.median.add((self.dist_cm - self.d0) * self.cos_tilt - self.lever)
+            self.median.add((self.dist_cm - self.d0 - self.drop) * self.cos_tilt
+                            - self.offset_cm)
         elif st == tf02pro.NO_ECHO:
             self.last_noecho_ms = now
         else:

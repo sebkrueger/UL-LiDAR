@@ -167,7 +167,7 @@ class App:
             att = self.att
             att.update(imu.quaternion(), now)
             lid.cos_tilt = att.cos_tilt
-            lid.lever = self.cfg.LIDAR_LEVER_ARM_CM * att.sin_dpitch
+            lid.offset_cm = att.gear_offset_cm      # lever arm and half track
             up = att.up
             self.rest.imu(up, imu.ax_mg, imu.ay_mg, imu.az_mg, n)
             if self.dialog == D_MEASURE:
