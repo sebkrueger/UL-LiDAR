@@ -22,6 +22,12 @@ no report has arrived for REPORT_TIMEOUT_MS.
 INT (H_INTN, active low) means "packet waiting". poll() reads the pin level,
 not its edges, so a missed edge cannot stall the stream.
 
+The sensor queues one packet per sample (10 ms) and buffers only a few of
+them: if the host does not read for too long, reports are dropped. The driver
+counts the gaps in the sequence number (lost, loss_events, max_burst) and the
+longest interval between two poll() calls (poll_gap_max), so a test can tell
+whether the main loop reads often enough.
+
 Like the RVC parser, the driver stores integers (centidegrees, mg). Roll, pitch
 and yaw are computed from the quaternion only when they are read, so poll()
 does no floating-point work and, once every packet length has been seen,
@@ -104,6 +110,15 @@ class BNO085SHTP:
         self.frames = 0             # rotation reports, one per IMU sample
         self.errors = 0             # I2C errors and undecodable packets
         self.lost = 0               # rotation reports missing by sequence number
+        self.loss_events = 0        # gaps in the sequence (one gap may lose several)
+        self.max_burst = 0          # most reports lost in one gap
+        self.poll_gap_max = 0       # ms, longest interval between two poll() calls
+        self.loss_gap = 0           # ms, longest of the two poll intervals before
+        #                             the last gap was seen (the sensor may report
+        #                             the gap only one poll after the pause)
+        self._gap = 0
+        self._gap_prev = 0
+        self._poll_ms = time.ticks_ms()
         self._last_seq = -1
 
     def age_ms(self):
@@ -197,6 +212,13 @@ class BNO085SHTP:
 
     def poll(self):
         """Handle all waiting packets. Returns the number of new rotation reports."""
+        t = time.ticks_ms()
+        gap = time.ticks_diff(t, self._poll_ms)
+        self._poll_ms = t
+        self._gap_prev = self._gap
+        self._gap = gap
+        if gap > self.poll_gap_max:
+            self.poll_gap_max = gap
         new = 0
         count = 0
         while count < _MAX_PACKETS_PER_POLL:
@@ -242,7 +264,14 @@ class BNO085SHTP:
             if rid == GAME_ROTATION_VECTOR:
                 seq = b[i + 1]
                 if self._last_seq >= 0:
-                    self.lost += (seq - self._last_seq - 1) & 0xFF
+                    d = (seq - self._last_seq - 1) & 0xFF
+                    if d:
+                        self.lost += d
+                        self.loss_events += 1
+                        if d > self.max_burst:
+                            self.max_burst = d
+                        g = self._gap if self._gap > self._gap_prev else self._gap_prev
+                        self.loss_gap = g
                 self._last_seq = seq
                 self.index = seq
                 self.accuracy = b[i + 2] & 3

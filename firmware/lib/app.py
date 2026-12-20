@@ -173,6 +173,11 @@ class App:
             if self.dialog == D_MEASURE:
                 self.cal_acc.imu(up, imu.ax_mg, imu.ay_mg, imu.az_mg, n)
 
+    def poll_during_draw(self):
+        """Hook of the display driver (lcd.poll): read the sensors before and
+        between the SPI bands, so a long redraw does not starve the IMU."""
+        self.poll_sensors(time.ticks_ms())
+
     # --- one pass of the main loop -------------------------------------------------------
     def step(self):
         now = time.ticks_ms()
@@ -208,12 +213,13 @@ class App:
         if self.cfg.CONSOLE_STATS:
             lid = self.lidar
             imu = self.imu
-            print("P1 LIDAR {:.0f}/s err {}  P2 IMU {:.0f}/s lost {}  P4 rx {} B  "
-                  "P5/P6 view {} {}/s gap {} ms  loop {} ms  free {}".format(
+            print("P1 LIDAR {:.0f}/s err {}  P2 IMU {:.0f}/s lost {} read gap {} ms  "
+                  "P4 rx {} B  P5/P6 view {} {}/s gap {} ms  loop {} ms  free {}".format(
                       self.lrate.rate or 0, self.lrate.errors, self.irate.rate or 0, imu.lost,
-                      lid.peak_fill, self.view, self.draw_rate, self.draw_gap_last,
-                      self.loop_max_last, gc.mem_free()))
+                      imu.poll_gap_max, lid.peak_fill, self.view, self.draw_rate,
+                      self.draw_gap_last, self.loop_max_last, gc.mem_free()))
             lid.peak_fill = 0
+            imu.poll_gap_max = 0
 
     # --- start-up check of the stored values ---------------------------------------
     def rest_window_done(self, now):
@@ -442,6 +448,7 @@ class App:
                 self.draw_gap_max = gap
         self._draw_ms = now
         self.draws += 1
+        self.poll_sensors(time.ticks_ms())      # what arrived during the last SPI band
         gc.collect()
 
     def horizon_height_text(self):
@@ -561,7 +568,8 @@ def run(font_dir="lib/fonts"):
     red = Button(C.BTN_RED_PIN, C.DEBOUNCE_MS)
     lcd = ST7789(C.LCD_SPI_ID, C.LCD_SCK_PIN, C.LCD_MOSI_PIN, C.LCD_CS_PIN, C.LCD_DC_PIN,
                  C.LCD_RST_PIN, C.LCD_BL_PIN, C.LCD_SPI_BAUD, C.LCD_WIDTH, C.LCD_HEIGHT,
-                 C.LCD_MADCTL, C.LCD_BGR, C.LCD_INVERT, C.BL_PWM_FREQ)
+                 C.LCD_MADCTL, C.LCD_BGR, C.LCD_INVERT, C.BL_PWM_FREQ,
+                 band_rows=C.LCD_SHOW_BAND_ROWS)
     lcd.backlight(C.BACKLIGHT_PERCENT)
     screen = None
     try:
@@ -580,6 +588,7 @@ def run(font_dir="lib/fonts"):
         imu.hardware_reset()
         app = App(lcd, screen, uart, imu, green, red, ADC(Pin(C.ADC_ULIDAR_PIN)),
                   ADC(Pin(C.ADC_VSYS_PIN)), C, after_wdt, reset_text(cause))
+        lcd.poll = app.poll_during_draw      # sensors are read during every SPI transfer
         print("UL-LIDAR {} started, reset cause {}, free memory {}".format(
             C.FIRMWARE_VERSION, cause, gc.mem_free()))
         wdt = machine.WDT(timeout=C.WATCHDOG_TIMEOUT_MS) if C.WATCHDOG_ENABLED else None
@@ -593,6 +602,7 @@ def run(font_dir="lib/fonts"):
         sys.print_exception(e)
         text = "{}: {}".format(type(e).__name__, e)
         save_error(text)
+        lcd.poll = None                      # the crash screen must not touch the sensors
         try:
             if screen is not None:
                 screen.crash(text)

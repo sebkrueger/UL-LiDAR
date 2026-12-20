@@ -1,5 +1,7 @@
 # Firmware
 
+> **Status (20 Dec 2026):** step 1 (hardware test) has run on the hardware: display, buttons, IMU over I²C, LIDAR and enclosure work. Step 2, the **application 0.3.2**, is complete and checked on the PC (unit tests, simulated flights with screenshots, `mpy-cross`); the first run on the hardware is pending. 0.3.1 adds the installation corrections for bank (half track) and unloaded gear. 0.3.2 reads the sensors during every display transfer: the first stress test on the hardware (test 6) lost 5 IMU reports in 120 s (P2 failed, everything else passed), because the IMU stayed unread for up to about 85 ms per redraw.
+
 Platform: **MicroPython** on the Raspberry Pi Pico 2 H (RP2350). Upload with Thonny or `mpremote`.
 Decision and escalation path: [E12 in the hardware decisions](../docs/hardware-decisions.md#2-decisions). MicroPython is kept as long as the [performance acceptance criteria](#performance-acceptance-criteria) are met.
 
@@ -40,6 +42,7 @@ firmware/
     ├── fake_bno085.py   simulated BNO085 in I²C mode, as found on the bench
     ├── test_parsers.py  pytest for the frame parsers
     ├── test_bno085_shtp.py  pytest for the BNO085 I²C driver
+    ├── test_st7789_poll.py  pytest for the banded display transfer with sensor polling
     ├── test_app_logic.py    pytest for filter, quantizer, states, calibration, attitude
     ├── sim_hwtest.py    runs hwtest.py against simulated hardware
     └── sim_main.py      runs the application against a simulated aircraft, writes screenshots
@@ -65,12 +68,14 @@ The firmware stays in MicroPython only if it reaches the update rates below on t
 
 Data load for reference: TF02-Pro 9 bytes × 100 Hz ≈ 0.9 kB/s on UART0; a `rxbuf` of 512 bytes holds about 0.5 s of LIDAR data. BNO085 over I²C: per sample a 4-byte header read plus one packet of about 31 bytes (timestamp, accelerometer, rotation vector), about 1 ms on the bus at 400 kHz, during which the CPU waits. INT stays low until a packet has been read; P2 shows whether the main loop keeps up.
 
+The BNO085 queues one packet per sample and buffers only a few of them (not documented; `tests/fake_bno085.py` models 8). If the IMU is not read for longer, reports are dropped. The first stress test on the hardware (20 Dec 2026) lost 5 reports in 120 s with redraws of up to 84 ms in the horizon view (a full frame alone takes 33 ms over SPI). Since 0.3.2 no drawing step may leave the sensors unread for long, see the implementation rules.
+
 ### Criteria
 
 | # | Criterion | Pass if | Measured by |
 |---|---|---|---|
 | P1 | LIDAR frames processed | 95–105 valid frames in every 1 s window (valid = header and checksum correct; a "no echo" frame counts as valid) | frame counter, read and reset every second |
-| P2 | IMU reports processed | 95–105 rotation reports in every 1 s window, **no gaps** in the report sequence number | report counter, gap counter |
+| P2 | IMU reports processed | 95–105 rotation reports in every 1 s window, **no gaps** in the report sequence number; longest interval between two IMU reads ≤ 50 ms (`PERF_POLL_GAP_MAX_MS`, WARN above: less than a factor of 2 to the sensor queue) | report counter, gap counter (`lost`, `loss_events`, `max_burst`), `poll_gap_max` of the driver |
 | P3 | Errors | < 0.1 % of the frames, per sensor (LIDAR: checksum errors; IMU: I²C errors and undecodable packets) | error counter |
 | P4 | UART receive buffer (LIDAR) | peak fill level < 50 % of `rxbuf` (512 bytes) | maximum of `uart.any()`; the IMU on I²C has no receive buffer (`peak_packets` shows how many packets waited per poll) |
 | P5 | Main view, distance < 5 m | ≥ 15 digit updates per second, **no gap > 100 ms** between two updates | `time.ticks_us()` per update |
@@ -86,12 +91,13 @@ Data load for reference: TF02-Pro 9 bytes × 100 Hz ≈ 0.9 kB/s on UART0; a `rx
 - At least 5 minutes per view, so that several garbage-collection runs fall into the measurement.
 - Results as minimum, maximum and mean per criterion, on the serial console and in the debug view.
 
-`main.py` prints one line per second on the USB console (`CONSOLE_STATS`): LIDAR and IMU rate and errors (P1–P3), peak UART fill (P4), redraws per second and the longest gap of the current view (P5/P6), the longest main-loop pass and the free memory. Note: the height view redraws only when the shown value changes, so for P5 the distance must keep changing by more than 5 cm.
+`main.py` prints one line per second on the USB console (`CONSOLE_STATS`): LIDAR and IMU rate and errors (P1–P3), the longest IMU read interval of that second (P2, "read gap"), peak UART fill (P4), redraws per second and the longest gap of the current view (P5/P6), the longest main-loop pass and the free memory. Note: the height view redraws only when the shown value changes, so for P5 the distance must keep changing by more than 2 cm.
 
 ### Implementation rules
 
 - Draw with `framebuf` (implemented in C): `fill_rect`, `line`, `poly`, `ellipse`, `blit`. No pixel loops in Python.
 - Text and large digits are pre-rendered anti-aliased bitmap fonts (`lib/fonts`, 16 grey levels), drawn with `blit` and a 16-colour palette. Redraw only the digit area and send only that band over SPI (`ST7789.show(y0, y1)`).
+- Never leave the sensors unread for more than about 50 ms. `ST7789.show()` sends in bands of `LCD_SHOW_BAND_ROWS` (60 rows, about 8 ms) and calls the hook `lcd.poll` before the first band and between the bands; the application sets it to `App.poll_during_draw`, the hardware test to `poll_sensors`. Long drawing sequences call the hook in between as well (`views.Screen.horizon` after the filled horizon), and `count_draw()` reads the sensors before `gc.collect()`.
 - Allocate buffers at start-up, read with `uart.readinto()` and `i2c.readfrom_into()`, create the UART with `rxbuf=512`. The parsers store integers; floating-point work happens once per loop pass, not per byte.
 - `gc.collect()` runs at a fixed point right after every display update, so collections do not fall into a measurement.
 - Speed up measured hot spots with `@micropython.native` or `@micropython.viper`.
@@ -173,18 +179,9 @@ The checkboxes are ticked once the test has passed on the real hardware.
 6. **Performance, reduced stress test** (only if tests 4 and 5 passed)
    - [ ] Main view: LIDAR distance as 7-segment digits, band of 150 rows redrawn and sent as fast as possible for 60 s.
    - [ ] Horizon view: full screen with `poly`, redrawn as fast as possible for 60 s.
-   - [ ] P1–P6 from the [performance acceptance criteria](#performance-acceptance-criteria) evaluated, with minimum, maximum and mean.
-
-```
-Results (20.12.2026):
-   6 Performance  P1 LIDAR frames      PASS  min 97 max 104 mean 100.1/s
-   6 Performance  P2 IMU frames        FAIL  min 94 max 105 mean 99.8/s, lost 5
-   6 Performance  P3 errors            PASS  L 0.00 %, I 0.01 %
-   6 Performance  P4 UART buffer       PASS  LIDAR 144 B (limit 256 B), IMU on I2C
-   6 Performance  P5 main view         PASS  min 27.7/s mean 28.1/s gap 47 ms
-   6 Performance  P6 horizon           PASS  min 14.9/s mean 15.7/s gap 84 ms
-```
-
+   - [ ] P1–P6 from the [performance acceptance criteria](#performance-acceptance-criteria) evaluated, with minimum, maximum and mean, plus the line **P2 IMU read gap** (longest interval between two IMU reads, WARN above 50 ms). All counters are taken right after the measurement, before the result screens are drawn.
+   - [ ] Every IMU loss is printed on the console at once: view, time, number of reports, longest read interval before it. The summary line `IMU: up to … packets per poll, … sensor restarts, longest read interval … ms, … reports lost in … gaps` follows the measurement.
+   - First run 20 Dec 2026 (firmware 0.3.1): P1, P3–P6 passed; P2 failed with 5 lost IMU reports (window minimum 94/s). Repeat with 0.3.2.
 7. **Summary screen**: worst status per test group on the display, the full table on the serial console.
 
 ## Step 2: application
@@ -213,7 +210,7 @@ The user interface is German; texts are in `lib/texts.py`.
 
 **Views** (green cycles 1 → 2 → 3 → 4 → 1). There is **no automatic switching** by default: the pilot chooses the view.
 
-1. **Height, dark:** gear height above ground, white digits on black, always in metres with two decimals and a decimal comma, `0,00 m` … `9,95 m`, in 5 cm steps.
+1. **Height, dark:** gear height above ground, white digits on black, always in metres with two decimals and a decimal comma, `0,00 m` … `9,95 m`, in 2 cm steps.
 2. **Height, light:** the same, black on white. Both variants are offered for the flight test; one may be dropped later.
 3. **Artificial horizon:** sky blue / ground brown, pitch ladder every 5° (numbers every 10°), fixed bank scale at 10/20/30/45/60° with a sky pointer, yellow aircraft symbol, note "Kein Fluginstrument". Damped with a 0.15 s low-pass (`HORIZON_TAU_S`). Main purpose: check the IMU and its calibration; rough attitude orientation only.
 4. **Diagnostics:** raw distance in cm (no limit, or "kein Echo" / "übersteuert" / "keine Daten"), corrected gear height in m, signal strength as a logarithmic bar (red below 60, green, yellow at overexposure), LIDAR rate, errors and temperature, IMU rate and lost reports, U LIDAR and VSYS with two decimals, calibration, longest loop pass and redraws per second, uptime, reason of the last start (power / watchdog), last software error.
@@ -249,7 +246,7 @@ h_gear = (d − d0 − D) · cos(tilt) − L · sin(Δθ) − T · |sin(Δφ)|
 
 All four values are measured on level ground in the ground attitude; with `L = T = D = 0` (default) the formula is the plain tilt correction. The vertical position of any point fixed to the aircraft is its offset from the LIDAR projected on "up", so the formula is exact for a rigid aircraft over flat ground. `tests/test_app_logic.py` checks it against an independent rigid-body model (lever arm ahead and behind, track, drop, pitch −3 … 10°, bank ± 12°, 0–3 m) and documents the error when the values are left at 0: a lever arm of 50 cm at 8° flare gives about 7 cm too much, half a track of 80 cm at 5° bank about 7 cm too much. Uncorrected, all three errors show the wheels **higher** than they are. Background and measuring instructions: [installation guide (German)](../docs/installation-guide-de.md).
 
-Filter: median of the last 5 valid readings (rejects single outliers from vibration or grass, about 20 ms delay at 100 Hz), then rounding to 5 cm with a hysteresis of 2 cm: the shown step changes only once the value is 2 cm past the step boundary. There is no averaging, so climb and descent are shown without delay; the hysteresis stops the last digit from jumping back and forth. Median length, step and hysteresis are in `config.py` for the flight test.
+Filter: median of the last 5 valid readings (rejects single outliers from vibration or grass, about 20 ms delay at 100 Hz), then rounding to 2 cm with a hysteresis of 2 cm: the shown step changes only once the value is 2 cm past the step boundary. There is no averaging, so climb and descent are shown without delay; the hysteresis stops the last digit from jumping back and forth. Median length, step and hysteresis are in `config.py` for the flight test.
 
 The attitude only uses the direction of "up" from the game rotation vector, so the height correction needs no axis mapping. For the horizon, `IMU_FORWARD_AXIS` gives the rough nose direction in the IMU frame (default `(0, 0, -1)`: the BNO085 lies parallel to the display, which faces the pilot), and `AIRCRAFT_GROUND_PITCH_DEG` the pitch of the longitudinal axis on the ground. `HORIZON_TRIM_DEG` adjusts the aircraft symbol like the knob of a mechanical attitude indicator.
 
@@ -301,7 +298,7 @@ The drivers, the test script and the application run under CPython with stand-in
 
 ```sh
 cd firmware
-python3 -m pytest tests            # parsers, IMU driver, application logic
+python3 -m pytest tests            # parsers, IMU driver, display transfer, application logic
 python3 tests/sim_hwtest.py        # hwtest.py against simulated hardware and a simulated operator
 python3 tests/sim_main.py          # application against a simulated aircraft, screenshots
 ruff check --line-length 100 .
@@ -315,5 +312,5 @@ Before uploading, `mpy-cross` (`pip install mpy-cross`) checks that every file c
 
 - [x] Run `main.py` on the hardware; check the horizon directions (`IMU_FORWARD_AXIS`), first calibration
 - [ ] Performance acceptance P1–P7 with `main.py` on the target hardware (at least 5 min per view)
-- [x] hwtest test 6 (stress test) on the hardware
+- [ ] hwtest test 6 (stress test) on the hardware (first run 20 Dec 2026 with 0.3.1: P2 failed, repeat with 0.3.2)
 - [ ] Measure and enter `AIRCRAFT_GROUND_PITCH_DEG`, `LIDAR_LEVER_ARM_CM`, `GEAR_HALF_TRACK_CM` and `GEAR_DROP_CM` after installation ([installation guide](../docs/installation-guide-de.md), step 7)

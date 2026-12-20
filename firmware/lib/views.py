@@ -281,6 +281,9 @@ class Screen:
         cy = 120
         white = rgb565(WHITE)
         gfx.horizon(lcd, roll, pitch, cx, cy, k, rgb565(SKY), rgb565(GROUND), white)
+        poll = getattr(lcd, "poll", None)
+        if poll is not None:
+            poll()                  # fill and polygon take a while: read the sensors
         a = roll * _DEG
         ca = math.cos(a)
         sa = math.sin(a)

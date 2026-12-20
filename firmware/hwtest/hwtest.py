@@ -63,6 +63,7 @@ class NullLCD:
     """Stands in for the display if it cannot be initialised (console only)."""
     width = W
     height = H
+    poll = None
 
     def fill(self, *a):
         pass
@@ -130,6 +131,8 @@ class Button:
 
 # --- helpers -------------------------------------------------------------------
 def poll_sensors():
+    """Read both sensors. Also the poll hook of the display (lcd.poll), so the
+    sensors are read before and between the bands of every SPI transfer."""
     if imu is not None:
         imu.poll()
     if lidar is not None:
@@ -784,6 +787,7 @@ def draw_digits():
 def draw_horizon(status):
     gfx.horizon(lcd, imu.roll_cd / 100, imu.pitch_cd / 100, W // 2, H // 2, 3,
                 SKY, GROUND, WHITE)
+    poll_sensors()          # fill and polygon take a while: read the sensors in between
     gfx.aircraft_symbol(lcd, W // 2, H // 2, YELLOW)
     lcd.fill_rect(0, 0, W, 14, BLACK)
     lcd.text(status, 4, 3, WHITE)
@@ -795,11 +799,14 @@ def run_view(kind, seconds, readers):
 
     Returns (updates_per_s_min, updates_per_s_mean, max_gap_ms, sensor windows)
     or None if aborted with RED. Sensor windows: per reader [min, max, sum, count]
-    of frames per second.
+    of frames per second. Lost IMU reports are printed on the console as soon
+    as they are seen, with the longest IMU read interval before them.
     """
     gc.collect()
+    name = "P5 main view" if kind == DIGITS else "P6 horizon"
+    events = imu.loss_events
+    lost = imu.lost
     windows = [[None, None, 0.0, 0] for _ in readers]
-    last_frames = [r.frames for r in readers]
     upd_min = None
     upd_total = 0
     upd_win = 0
@@ -810,6 +817,12 @@ def run_view(kind, seconds, readers):
         gfx.text_centered(lcd, "P5 main view", DIG_Y1 + 14, GREY, 2, W)
         lcd.show()
         draw_status_bar(status)
+    # Start the frame counts and the clock together, after a fresh read: what
+    # arrived during the preparation (gc.collect, clearing the screen) must not
+    # count in the first second (hwtest 20 Dec 2026: 109 frames/s in one window).
+    for r in readers:
+        r.poll()
+    last_frames = [r.frames for r in readers]
     t_start = time.ticks_ms()
     t_win = t_start
     last_us = time.ticks_us()
@@ -817,6 +830,12 @@ def run_view(kind, seconds, readers):
     while time.ticks_diff(time.ticks_ms(), t_start) < seconds * 1000:
         for r in readers:
             r.poll()
+        if imu.loss_events != events:
+            print("  {} at {:.1f} s: {} IMU reports lost, longest read interval "
+                  "before: {} ms".format(name, time.ticks_diff(time.ticks_ms(), t_start) / 1000,
+                                         imu.lost - lost, imu.loss_gap))
+            events = imu.loss_events
+            lost = imu.lost
         if kind == DIGITS:
             draw_digits()
         else:
@@ -893,9 +912,18 @@ def test_performance():
     if h is None:
         result(g, "stress test", SKIP, "aborted by user")
         return False
+    # Take every counter now: the result screens below take a while to draw and
+    # keep reading the sensors, which must not count against the stress test.
+    counts = [(r.frames, r.errors) for r in readers]
+    lidar_peak = lidar.peak_fill
+    imu_lost = imu.lost
+    imu_events = imu.loss_events
+    imu_burst = imu.max_burst
+    imu_gap = imu.poll_gap_max
     print("  free memory: {} bytes before, {} after".format(mem0, gc.mem_free()))
-    print("  IMU: up to {} packets per poll, {} sensor restarts".format(
-        imu.peak_packets, imu.resets))
+    print("  IMU: up to {} packets per poll, {} sensor restarts, longest read interval "
+          "{} ms, {} reports lost in {} gaps (largest {})".format(
+              imu.peak_packets, imu.resets, imu_gap, imu_lost, imu_events, imu_burst))
 
     win = merge(d[3], h[3])
     names = ("P1 LIDAR frames", "P2 IMU frames")
@@ -904,18 +932,28 @@ def test_performance():
         mean = w[2] / w[3] if w[3] else 0.0
         ok = w[3] > 0 and C.PERF_FRAMES_MIN <= w[0] and w[1] <= C.PERF_FRAMES_MAX
         detail = "min {:.0f} max {:.0f} mean {:.1f}/s".format(w[0], w[1], mean)
+        hint = ("Every 1 s window needs {}-{} frames. Fewer: the main loop does "
+                "not keep up.".format(C.PERF_FRAMES_MIN, C.PERF_FRAMES_MAX))
         if r is imu:
-            ok = ok and imu.lost == 0
-            detail += ", lost {}".format(imu.lost)
-        result(g, names[i], PASS if ok else FAIL, detail,
-               "Every 1 s window needs {}-{} frames. Fewer: the main loop does "
-               "not keep up.".format(C.PERF_FRAMES_MIN, C.PERF_FRAMES_MAX), 2500)
+            ok = ok and imu_lost == 0
+            detail += ", lost {}".format(imu_lost)
+            if imu_lost:
+                detail += " ({}x, max {})".format(imu_events, imu_burst)
+                hint += " Lost reports: the IMU was read too rarely, see the console."
+        result(g, names[i], PASS if ok else FAIL, detail, hint, 2500)
+
+    ok = imu_gap <= C.PERF_POLL_GAP_MAX_MS
+    result(g, "P2 IMU read gap", PASS if ok else WARN,
+           "longest {} ms (limit {} ms)".format(imu_gap, C.PERF_POLL_GAP_MAX_MS),
+           "The IMU was left unread for too long. The BNO085 buffers only a few "
+           "packets and drops reports when it is full. Read the sensors during "
+           "long drawing steps (lcd.poll).", 2500)
 
     parts = []
     ok = True
-    for label, r in (("L", lidar), ("I", imu)):
-        total = r.frames + r.errors
-        share = r.errors / total if total else 1.0
+    for label, (frames, errors) in zip(("L", "I"), counts):  # noqa: B905
+        total = frames + errors
+        share = errors / total if total else 1.0
         ok = ok and share < C.PERF_CHECKSUM_ERR_MAX
         parts.append("{} {:.2f} %".format(label, share * 100))
     result(g, "P3 errors", PASS if ok else FAIL, ", ".join(parts),
@@ -923,9 +961,9 @@ def test_performance():
            "IMU: I2C bus errors.", 2500)
 
     limit = int(C.UART_RXBUF * C.PERF_RXBUF_FILL_MAX)
-    ok = lidar.peak_fill < limit
+    ok = lidar_peak < limit
     result(g, "P4 UART buffer", PASS if ok else FAIL,
-           "LIDAR {} B (limit {} B), IMU on I2C".format(lidar.peak_fill, limit),
+           "LIDAR {} B (limit {} B), IMU on I2C".format(lidar_peak, limit),
            "The main loop leaves the LIDAR UART alone for too long.", 2500)
 
     ok = d[0] >= C.PERF_DIGITS_RATE_MIN and d[2] <= C.PERF_DIGITS_GAP_MAX_MS
@@ -1022,13 +1060,15 @@ def main():
     try:
         lcd = ST7789(C.LCD_SPI_ID, C.LCD_SCK_PIN, C.LCD_MOSI_PIN, C.LCD_CS_PIN,
                      C.LCD_DC_PIN, C.LCD_RST_PIN, C.LCD_BL_PIN, C.LCD_SPI_BAUD,
-                     W, H, C.LCD_MADCTL, C.LCD_BGR, C.LCD_INVERT, C.BL_PWM_FREQ)
+                     W, H, C.LCD_MADCTL, C.LCD_BGR, C.LCD_INVERT, C.BL_PWM_FREQ,
+                     band_rows=C.LCD_SHOW_BAND_ROWS)
         lcd.backlight(100)
     except Exception as e:
         print("Display init failed:")
         sys.print_exception(e)
         lcd = NullLCD()
         init_error = e
+    lcd.poll = poll_sensors      # read the sensors during every SPI transfer
 
     page("UL-LIDAR HWTEST", ["firmware " + C.FIRMWARE_VERSION, "",
                              "Hold GREEN now to", "skip tests 1 + 2.", "",

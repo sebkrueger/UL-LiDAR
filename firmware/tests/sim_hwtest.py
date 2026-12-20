@@ -7,24 +7,27 @@ that all text fits on the display. Timing results are meaningless here.
 """
 
 import importlib.util
-import math
 import struct
 import sys
 
 import host_stubs
+from fake_bno085 import FakeBNO085
 from host_stubs import Hardware, _now_us
 
 MS = 1000
 
 
 class Operator:
-    """Reads the prompts on the display and reacts like a person would."""
+    """Reads the prompts on the display and reacts like a person would.
 
-    def __init__(self, quick=False, lidar_at_start=False, imu_ok=True, u_lidar=9.0,
+    imu: "ok", "silent" (answers on I2C but ignores Set Feature) or "absent".
+    """
+
+    def __init__(self, quick=False, lidar_at_start=False, imu="ok", u_lidar=9.0,
                  spi_fails=False):
         self.quick = quick
         self.lidar_on = lidar_at_start
-        self.imu_ok = imu_ok
+        self.imu = imu
         self.u_lidar = u_lidar
         self.spi_fails = spi_fails
         self.presses = []         # (pin, t_on_us, t_off_us)
@@ -34,9 +37,9 @@ class Operator:
         self.dist = 150
         self.strength = 900
         self.next_lidar = 0
-        self.next_imu = 0
-        self.index = 0
         self.prompts = []
+        self.bno = FakeBNO085(attitude=lambda: (self.roll, self.pitch, 45.0),
+                              respond=imu != "silent")
 
     # --- display hook ---------------------------------------------------------
     def on_page(self, title, lines, footer):
@@ -97,10 +100,11 @@ class Operator:
         return 1
 
     def adc_u16(self, pin):
+        cfg = sys.modules["config"]           # same divider and correction as the firmware
         if pin == 26:
-            return int(self.u_lidar / (3.3 * 133 / 33) * 65535)
+            return int(self.u_lidar / (3.3 * cfg.ULIDAR_DIVIDER * cfg.ULIDAR_CAL) * 65535)
         if pin == 29:
-            return int(4.8 / 3 / 3.3 * 65535)
+            return int(4.8 / (3.3 * cfg.VSYS_DIVIDER * cfg.VSYS_CAL) * 65535)
         return 0
 
     def lidar_bytes(self, now):
@@ -116,33 +120,18 @@ class Operator:
             self.next_lidar += 10_000
         return bytes(out)
 
-    def imu_bytes(self, now):
-        out = bytearray()
-        if not self.imu_ok:
-            self.next_imu = now
-            return bytes(out)
-        while self.next_imu <= now:
-            r = math.radians(self.roll)
-            p = math.radians(self.pitch)
-            ax = int(-1000 * math.sin(p))
-            ay = int(1000 * math.sin(r) * math.cos(p))
-            az = int(1000 * math.cos(r) * math.cos(p))
-            body = struct.pack("<Bhhhhhh", self.index & 0xFF, 4500, int(self.pitch * 100),
-                               int(self.roll * 100), ax, ay, az) + b"\x00\x00\x00"
-            out += b"\xaa\xaa" + body + bytes([sum(body) & 0xFF])
-            self.index += 1
-            self.next_imu += 10_000
-        return bytes(out)
-
 
 def run(name, op, perf_seconds=5):
     print("\n" + "#" * 70 + "\n# scenario: " + name + "\n" + "#" * 70)
     _now_us[0] = 0
     Hardware.button_value = staticmethod(op.button_value)
     Hardware.adc_u16 = staticmethod(op.adc_u16)
-    Hardware.uart_source = {0: op.lidar_bytes, 1: op.imu_bytes}
+    Hardware.uart_source = {0: op.lidar_bytes}
+    Hardware.pin_input = staticmethod(op.bno.pin_input)
+    Hardware.pin_output = staticmethod(op.bno.pin_output)
+    Hardware.i2c_devices = {} if op.imu == "absent" else {0x4B: op.bno}
 
-    for m in ("config", "gfx", "st7789", "framereader", "tf02pro", "bno085_rvc", "hwtest"):
+    for m in ("config", "gfx", "st7789", "framereader", "tf02pro", "bno085_shtp", "hwtest"):
         sys.modules.pop(m, None)
     import config
     config.HWTEST_PERF_SECONDS = perf_seconds
@@ -191,11 +180,16 @@ def run(name, op, perf_seconds=5):
     return hwtest.results, errors
 
 
-def status_of(results, group, name):
-    for g, n, st, _d, _h in results:
-        if g == group and n == name:
-            return st
+def find(results, group, name):
+    for r in results:
+        if r[0] == group and r[1] == name:
+            return r
     return None
+
+
+def status_of(results, group, name):
+    r = find(results, group, name)
+    return r[2] if r else None
 
 
 if __name__ == "__main__":
@@ -204,12 +198,19 @@ if __name__ == "__main__":
     res, err = run("normal run, LIDAR connected on request", Operator())
     failures += err
     for g, n in ((1, "SPI clock"), (1, "picture"), (2, "RED"), (2, "GREEN"),
-                 (3, "U_LIDAR"), (4, "frame rate"), (4, "at rest"), (4, "tilt"),
-                 (5, "frame rate"), (5, "50 cm"), (5, "100 cm"), (5, "no echo"),
-                 (6, "P1 LIDAR frames"), (6, "P2 IMU frames")):
+                 (3, "U_LIDAR"), (4, "reports"), (4, "frame rate"), (4, "at rest"),
+                 (4, "tilt"), (5, "frame rate"), (5, "50 cm"), (5, "100 cm"), (5, "no echo"),
+                 (6, "P1 LIDAR frames"), (6, "P2 IMU frames"), (6, "P2 IMU read gap"),
+                 (6, "P3 errors"), (6, "P4 UART buffer")):
         st = status_of(res, g, n)
         if st != "PASS":
             failures.append("normal run: {} {} = {}".format(g, n, st))
+    # the 1 s windows must not count frames from before the measurement
+    for n in ("P1 LIDAR frames", "P2 IMU frames"):
+        r = find(res, 6, n)
+        top = int(r[3].split(" max ")[1].split()[0]) if r else 999
+        if top > 102:
+            failures.append("normal run: {} window maximum {} > 102".format(n, top))
 
     res, err = run("quick start, LIDAR connected from the beginning",
                    Operator(quick=True, lidar_at_start=True))
@@ -217,13 +218,22 @@ if __name__ == "__main__":
     if status_of(res, 1, "display") != "SKIP":
         failures.append("quick start did not skip test 1")
 
-    res, err = run("faults: 10.6 V on the LIDAR line, IMU in the wrong mode",
-                   Operator(u_lidar=10.6, imu_ok=False, lidar_at_start=True), 2)
+    res, err = run("faults: 10.6 V on the LIDAR line, IMU ignores Set Feature",
+                   Operator(u_lidar=10.6, imu="silent", lidar_at_start=True), 2)
     failures += err
-    for g, n, want in ((3, "U_LIDAR", "FAIL"), (4, "RVC frames", "FAIL"), (5, "LIDAR", "SKIP"),
+    for g, n, want in ((3, "U_LIDAR", "FAIL"), (4, "reports", "FAIL"), (5, "LIDAR", "SKIP"),
                        (6, "stress test", "SKIP")):
         if status_of(res, g, n) != want:
             failures.append("fault run: {} {} != {}".format(g, n, want))
+    r = find(res, 4, "reports")
+    if r and r[3] != "no reports":
+        failures.append("fault run: silent IMU reported as {!r}".format(r[3]))
+
+    res, err = run("IMU missing on the I2C bus", Operator(imu="absent", lidar_at_start=True), 2)
+    failures += err
+    r = find(res, 4, "reports")
+    if not r or r[2] != "FAIL" or "I2C errors" not in r[3]:
+        failures.append("missing IMU not reported as I2C errors: {!r}".format(r))
 
     res, err = run("display broken (SPI error)", Operator(spi_fails=True), 2)
     failures += err

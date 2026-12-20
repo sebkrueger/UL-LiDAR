@@ -6,7 +6,7 @@ Application settings (views, filter, calibration): firmware/README.md, step 2.
 """
 
 # 0.x until the first operational use in the aircraft, then 1.0
-FIRMWARE_VERSION = "0.3.2"
+FIRMWARE_VERSION = "0.3.3"
 
 # --- Clocks -----------------------------------------------------------------
 CPU_FREQ = 150_000_000
@@ -65,6 +65,11 @@ LCD_BGR = False               # True if red and blue are swapped
 LCD_INVERT = True             # False if all colours look like a negative
 BL_PWM_FREQ = 25_000          # Hz, above the audio band (no whine in the intercom)
 BACKLIGHT_PERCENT = 100       # application; full brightness for sunlight
+# show() sends the picture in bands of this many rows and reads the sensors
+# before and between the bands: 60 rows = 38,400 bytes, about 8 ms at 37.5 MHz.
+# A full frame in one piece takes 33 ms; together with the drawing the IMU
+# then stayed unread for 60-90 ms (hwtest 20 Dec 2026: IMU reports lost).
+LCD_SHOW_BAND_ROWS = 60
 
 # Allowed SPI clock bands from E4 (Hz): no harmonic n * f in 118-137 MHz
 SPI_ALLOWED_BANDS = (
@@ -94,13 +99,17 @@ ULIDAR_WARN_LOW = 8.0         # V, application: yellow note
 ULIDAR_ALARM_HIGH = 10.5      # V, application: red alarm
 VSYS_MIN = 4.25               # Powerbank deliver 4.48 V in normal usage
 VSYS_MAX = 5.2
-VSYS_WARN_LOW = 4.5           # V, application: yellow note
+VSYS_WARN_LOW = 4.25           # V, application: yellow note
 VOLTAGE_PERIOD_MS = 200       # application: read both ADCs this often
 VOLTAGE_SAMPLES = 16
 
 # --- Performance acceptance criteria P1-P6 (firmware/README.md) -------------
 PERF_FRAMES_MIN = 95          # P1/P2: valid frames in every 1 s window
 PERF_FRAMES_MAX = 105
+# P2: longest interval between two IMU reads (WARN above). The BNO085 queues
+# one packet per 10 ms and buffers only a few; pauses of roughly 80 ms and
+# more lost reports in the hwtest of 20 Dec 2026. 50 ms leaves about a factor 2.
+PERF_POLL_GAP_MAX_MS = 50
 PERF_CHECKSUM_ERR_MAX = 0.001  # P3: share of frames
 PERF_RXBUF_FILL_MAX = 0.5     # P4: share of UART_RXBUF
 PERF_DIGITS_RATE_MIN = 15     # P5: updates per second, main view
@@ -166,7 +175,7 @@ HORIZON_SHOW_HEIGHT = False   # True: small height readout in the horizon view
 
 # --- Height processing --------------------------------------------------------
 MEDIAN_N = 5                  # median over the last N valid LIDAR readings (50 ms)
-STEP_CM = 5                   # display resolution (sensor accuracy +/- 5 cm)
+STEP_CM = 2                   # display resolution (sensor accuracy +/- 5 cm)
 HYST_CM = 2                   # change the shown step only 2 cm past the step boundary
 INFLIGHT_ENTER_CM = 1000      # gear height from which "in flight" is shown
 INFLIGHT_LEAVE_CM = 990       # back to the number below this height
