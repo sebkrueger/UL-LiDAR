@@ -70,7 +70,7 @@ Power demand: about 0.3 A at 5 V (≈ 1.5 W). A 10,000 mAh power bank lasts abou
 |---|---|---|
 | Enclosure (case) | ✅ design v6 done, test print pending | [`case/`](case/README.md) |
 | Hardware and wiring | ✅ pin assignment v2.3 (BNO085 on I²C), solder plan ready | [`docs/hardware-decisions.md`](docs/hardware-decisions.md), [`docs/solder-plan.md`](docs/solder-plan.md) |
-| Software | 🟨 hardware test passed on the hardware; application 0.3.1 written and checked on the PC, run on the hardware pending | [`firmware/`](firmware/README.md) |
+| Software | ✅ application 0.3.3 written and checked on real workbeanch tests | [`firmware/`](firmware/README.md) |
 | Installation in the aircraft | ✅ guide written (German, 13 figures) | [`docs/installation-guide-de.md`](docs/installation-guide-de.md) |
 
 ## Hardware overview
